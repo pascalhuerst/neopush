@@ -2,7 +2,10 @@
 //! endpoints and two byte pipes, converting to and from USB MIDI packets
 //! with the codec in `neopush-core`.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use embassy_futures::select::{select, Either};
+use embassy_time::Instant;
 use embassy_usb::class::midi::host::{MidiError, MidiHost};
 use embassy_usb::driver::host::UsbHostAllocator;
 use neopush_core::usbmidi::{self, Encoder, PACKET_LEN};
@@ -17,6 +20,55 @@ pub const USER_CABLE: u8 = 1;
 
 /// Largest bulk packet on a full speed bus.
 const MAX_PACKET: usize = 64;
+
+/// Traffic counters for the console, since there is no other way to look
+/// inside. Read and reset them with [`Stats::take`].
+pub struct Stats {
+    bytes_out: AtomicU32,
+    transfers_out: AtomicU32,
+    worst_out_us: AtomicU32,
+    bytes_in: AtomicU32,
+}
+
+/// One reading of [`Stats`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    /// MIDI bytes sent to the device.
+    pub bytes_out: u32,
+    /// Bulk OUT transfers that carried them.
+    pub transfers_out: u32,
+    /// Longest single OUT transfer in microseconds (the device stalling us).
+    pub worst_out_us: u32,
+    /// MIDI bytes received on the selected cable.
+    pub bytes_in: u32,
+}
+
+impl Stats {
+    pub const fn new() -> Self {
+        Self {
+            bytes_out: AtomicU32::new(0),
+            transfers_out: AtomicU32::new(0),
+            worst_out_us: AtomicU32::new(0),
+            bytes_in: AtomicU32::new(0),
+        }
+    }
+
+    /// Returns the counters since the last call and clears them.
+    pub fn take(&self) -> Reading {
+        Reading {
+            bytes_out: self.bytes_out.swap(0, Ordering::Relaxed),
+            transfers_out: self.transfers_out.swap(0, Ordering::Relaxed),
+            worst_out_us: self.worst_out_us.swap(0, Ordering::Relaxed),
+            bytes_in: self.bytes_in.swap(0, Ordering::Relaxed),
+        }
+    }
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Why the pump stopped.
 #[derive(Debug)]
@@ -36,6 +88,7 @@ pub async fn run<'d, A, const T: usize, const R: usize>(
     cable: u8,
     to_dev: &MidiPipe<T>,
     from_dev: &MidiPipe<R>,
+    stats: &Stats,
 ) -> Stopped
 where
     A: UsbHostAllocator<'d>,
@@ -57,9 +110,14 @@ where
                 len += PACKET_LEN;
             });
             if len > 0 {
+                let start = Instant::now();
                 if let Err(e) = tx.write_packet(&packets[..len]).await {
                     return e;
                 }
+                let us = start.elapsed().as_micros().min(u32::MAX as u64) as u32;
+                stats.worst_out_us.fetch_max(us, Ordering::Relaxed);
+                stats.transfers_out.fetch_add(1, Ordering::Relaxed);
+                stats.bytes_out.fetch_add(n as u32, Ordering::Relaxed);
             }
         }
     };
@@ -73,8 +131,11 @@ where
             };
             for packet in buf[..n].as_chunks::<PACKET_LEN>().0 {
                 let (c, data) = usbmidi::decode(packet);
-                if c == cable && !data.is_empty() && from_dev.try_write(data).is_err() {
-                    log::warn!("push rx overflow");
+                if c == cable && !data.is_empty() {
+                    stats.bytes_in.fetch_add(data.len() as u32, Ordering::Relaxed);
+                    if from_dev.try_write(data).is_err() {
+                        log::warn!("push rx overflow");
+                    }
                 }
             }
         }

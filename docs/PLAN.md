@@ -168,7 +168,7 @@ hardware checklist per stage are in `docs/AXOLOTI.md`.
 - [x] Study the board (clock, USB host, DIN MIDI, SDRAM, SD card)
 - [x] Framework chosen: Embassy at a pinned git revision, flashing via ROM DFU
 - [x] Firmware crate `firmware/axoloti` with board support and HAL bridges (builds)
-- [ ] Stage 1 `bringup` confirmed on the board (LEDs, console, DIN MIDI)
+- [x] Stage 1 `bringup` confirmed on the board (LEDs, console, DIN MIDI)
 - [ ] Stage 2 `push_spike` confirmed: Push on the USB host port (go/no-go)
 - [ ] Stage 3: SDRAM, sequencer state placed in it
 - [ ] Stage 4: firmware binary running `neopush-core::app` unchanged

@@ -81,8 +81,8 @@ device class we need.
 
 | # | Stage | Binary | Status |
 |---|---|---|---|
-| 1 | Clock, LEDs, button, log console, DIN MIDI | `bringup` | built |
-| 2 | Push on the USB host port, core Push driver over it | `push_spike` | built |
+| 1 | Clock, LEDs, button, log console, DIN MIDI | `bringup` | verified |
+| 2 | Push on the USB host port, core Push driver over it | `push_spike` | display verified; output queue overflows under investigation |
 | 3 | SDRAM up, memory test, the sequencer state placed in it | | open |
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | | open |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
@@ -128,23 +128,25 @@ The log console is a USB serial port on the same micro USB cable:
 
 ## Hardware checklist
 
-Stage 1, `./flash.sh bringup`:
+Stage 1, `./flash.sh bringup` (owner: "bringup works", not itemised):
 
-- [ ] Board enters DFU mode with S1 held (`0483:df11`).
-- [ ] Flashing succeeds and the firmware starts by itself.
-- [ ] Green LED blinks exactly once per second (clock tree is right; a wrong
+- [x] Board enters DFU mode with S1 held (`0483:df11`).
+- [x] Flashing succeeds and the firmware starts by itself.
+- [x] Green LED blinks exactly once per second (clock tree is right; a wrong
       crystal setting shows as a wrong tempo or no start at all).
-- [ ] Red LED is on while S2 is held.
-- [ ] `/dev/ttyACM*` appears and prints `neopush bring-up, second N`.
-- [ ] A synth on DIN MIDI out plays middle C, half a second on, half off.
-- [ ] Notes played into DIN MIDI in show up in the console.
+- [x] Red LED is on while S2 is held.
+- [x] `/dev/ttyACM*` appears and prints `neopush bring-up, second N`.
+- [x] A synth on DIN MIDI out plays middle C, half a second on, half off.
+- [x] Notes played into DIN MIDI in show up in the console.
 
 Stage 2, `./flash.sh push_spike` (Push in the big USB socket, console open):
 
 - [ ] Push powers up from the host port (if not: PD7 polarity is wrong, or
       the port cannot supply enough current; use the Push's power supply).
 - [ ] Console prints `enumerated 09e8:0015 ... (Push 1)` and the port counts.
-- [ ] Green LED on, Push display shows `neopush on Axoloti`.
+- [ ] Console prints one `push usb/s:` line per second; `refused` stays 0.
+- [x] Push display shows `neopush on Axoloti` (so enumeration, bulk OUT and SysEx work).
+- [ ] Green LED on.
 - [ ] Pads light green while held and play on DIN MIDI out.
 - [ ] Buttons light while held; encoders count on display line 4.
 - [ ] Unplug and replug the Push: it comes back by itself.

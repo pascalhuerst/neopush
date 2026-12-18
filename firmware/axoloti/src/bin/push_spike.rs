@@ -12,6 +12,8 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use embassy_executor::Spawner;
 use embassy_futures::select::{select, Either};
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
@@ -45,6 +47,13 @@ static TO_PUSH: MidiPipe<2048> = MidiPipe::new();
 static FROM_PUSH: MidiPipe<512> = MidiPipe::new();
 /// Raised each time a Push has been enumerated: the UI redraws from scratch.
 static ATTACHED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+static USB_STATS: pushusb::Stats = pushusb::Stats::new();
+/// Messages the UI could not queue for the Push because the pipe was full.
+static TX_REFUSED: AtomicU32 = AtomicU32::new(0);
+
+/// Display redraws are coalesced to this period. The Push takes a full line
+/// (77 bytes) per changed line, so redrawing per event would swamp it.
+const DISPLAY_PERIOD_MS: u32 = 40;
 
 #[embassy_executor::task]
 async fn log_task(driver: usblog::LogDriver) -> ! {
@@ -73,27 +82,30 @@ async fn ui_task() -> ! {
         let _ = push.flush_display();
 
         let mut turns = 0i32;
+        let mut ms = 0u32;
         let mut ticker = Ticker::every(Duration::from_millis(1));
         while !ATTACHED.signaled() {
             ticker.next().await;
+            ms = ms.wrapping_add(1);
+            let mut refused = 0;
             let mut buf = [0u8; 64];
             let n = push_in.read(&mut buf).unwrap_or(0);
             parser.parse(&buf[..n], |msg| {
                 let Some(event) = PushEvent::from_midi(&msg) else { return };
                 match event {
                     PushEvent::PadPressed { pad, velocity } => {
-                        let _ = push.set_pad(pad, Rgb::GREEN);
+                        refused += push.set_pad(pad, Rgb::GREEN).is_err() as u32;
                         let _ = din_out.send(&[0x90, pad.note(), velocity]);
                     }
                     PushEvent::PadReleased { pad } => {
-                        let _ = push.set_pad(pad, Rgb::OFF);
+                        refused += push.set_pad(pad, Rgb::OFF).is_err() as u32;
                         let _ = din_out.send(&[0x80, pad.note(), 0]);
                     }
                     PushEvent::ButtonPressed(b) => {
-                        let _ = push.set_button(b, MonoLed::ON);
+                        refused += push.set_button(b, MonoLed::ON).is_err() as u32;
                     }
                     PushEvent::ButtonReleased(b) => {
-                        let _ = push.set_button_raw(b, 0);
+                        refused += push.set_button_raw(b, 0).is_err() as u32;
                     }
                     PushEvent::EncoderTurned { delta, .. } => turns += delta as i32,
                     _ => {}
@@ -107,8 +119,23 @@ async fn ui_task() -> ! {
                     push.display.set_line(3, fmt_buf!(68, "encoder turns: {}", turns).as_str());
                 }
             });
-            if push.flush_display().is_err() {
-                log::warn!("push tx overflow");
+            if ms.is_multiple_of(DISPLAY_PERIOD_MS) {
+                refused += push.flush_display().is_err() as u32;
+            }
+            if refused > 0 {
+                TX_REFUSED.fetch_add(refused, Ordering::Relaxed);
+            }
+            if ms.is_multiple_of(1000) {
+                let r = USB_STATS.take();
+                log::info!(
+                    "push usb/s: out {} B in {} transfers, worst {} us; in {} B; queued {} B; refused {}",
+                    r.bytes_out,
+                    r.transfers_out,
+                    r.worst_out_us,
+                    r.bytes_in,
+                    TO_PUSH.len(),
+                    TX_REFUSED.swap(0, Ordering::Relaxed)
+                );
             }
         }
     }
@@ -195,7 +222,7 @@ async fn main(spawner: Spawner) {
         green.set_high();
         ATTACHED.signal(());
 
-        let pump = pushusb::run(midi, pushusb::USER_CABLE, &TO_PUSH, &FROM_PUSH);
+        let pump = pushusb::run(midi, pushusb::USER_CABLE, &TO_PUSH, &FROM_PUSH, &USB_STATS);
         let gone = async {
             loop {
                 match bus_ctrl.wait_for_device_event().await {
