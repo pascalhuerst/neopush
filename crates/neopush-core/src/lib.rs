@@ -15,3 +15,4 @@ pub mod midi;
 pub mod push;
 pub mod scale;
 pub mod seq;
+pub mod usbmidi;
