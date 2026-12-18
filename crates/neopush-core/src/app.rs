@@ -11,6 +11,7 @@ use crate::push::{BiColor, BiLed, Button, Display, Encoder, MonoLed, Pad, Push, 
 use crate::scale::{Pitch, Scale, ScaleKind, NOTE_NAMES};
 use crate::midi::MidiMessage;
 use crate::seq::project;
+use crate::seq::generate::{GenPattern, MAX_RANGE};
 use crate::seq::Quantize;
 use crate::seq::{
     DrumPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
@@ -53,6 +54,10 @@ const COARSE_VELOCITY: &[i32] = &[1, 16, 32, 48, 64, 80, 96, 112, 127];
 const COARSE_NOTE_LENGTH: &[i32] = &[1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 255];
 const COARSE_NUDGE: &[i32] = &[-11, -9, -6, -3, 0, 3, 6, 9, 11];
 const COARSE_PROBABILITY: &[i32] = &[0, 10, 25, 33, 50, 66, 75, 90, 100];
+const COARSE_RANGE: &[i32] = &[1, 2, 3, 5, 8, 12, 15, 24];
+
+/// Colour of generated notes and generative patterns.
+pub const GENERATOR_COLOR: Rgb = Rgb::MAGENTA;
 
 /// Moves `value` by `steps`: one at a time when `fine`, otherwise from one
 /// entry of the (ascending) `table` to the next.
@@ -102,6 +107,8 @@ enum Screen {
     /// Normal: encoder parameters of the selected track, status, track names.
     Track,
     StepEdit,
+    /// The generator parameters of a generative pattern.
+    Generator,
     Scale,
     Session,
     Project,
@@ -322,6 +329,14 @@ impl App {
                 Button::Mute => self.mute_held = true,
                 Button::Delete => self.delete_held = true,
                 Button::Accent => self.accent = !self.accent,
+                Button::Automation if self.view == View::Note => self.start_generator(),
+                Button::FixedLength if self.view == View::Note => self.freeze_generator(),
+                Button::New if self.view == View::Note => {
+                    if let PatternData::Generative(g) = &mut self.seq.tracks[self.track].pat_mut().data {
+                        g.reseed();
+                        self.modified = true;
+                    }
+                }
                 Button::Scales => self.scale_view = !self.scale_view,
                 Button::Duplicate => self.duplicate_held = true,
                 Button::Session => {
@@ -399,6 +414,9 @@ impl App {
             }
             _ => self.dirty = false,
         }
+        if self.dirty {
+            self.seq.refresh_generated();
+        }
         self.clamp_pages();
         Ok(())
     }
@@ -463,9 +481,77 @@ impl App {
                 let index = (self.seq.quantize.index() as i32 + delta).clamp(0, Quantize::ALL.len() as i32 - 1);
                 self.seq.quantize = Quantize::ALL[index as usize];
             }
+            2 => {
+                let playing = self.seq.is_playing();
+                self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
+                if playing && !self.clock.is_running() {
+                    // Source changed while playing: the transport stops.
+                    self.seq.stop(|_| {});
+                }
+                return; // the clock source is not stored
+            }
             _ => return,
         }
         self.settings_changed = true;
+    }
+
+    /// The generator of the selected track's active pattern, if it has one.
+    fn generator(&self) -> Option<&GenPattern> {
+        match &self.seq.tracks[self.track].pat().data {
+            PatternData::Generative(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    /// Automation button: hand an empty melodic pattern over to the generator.
+    fn start_generator(&mut self) {
+        let t = self.track;
+        let base = self.base[t].clamp(0, 255) as u8;
+        // A different melody for every track, pattern and project state.
+        let seed = 0x6E65_6F70 ^ ((t as u32) << 8) ^ self.seq.tracks[t].active() as u32 ^ self.seq.ticks().rotate_left(12);
+        let pattern = self.seq.tracks[t].pat_mut();
+        match &pattern.data {
+            PatternData::Drum(_) => self.message = Some("The generator works on melodic tracks"),
+            PatternData::Generative(_) => self.message = Some("Generator is on.  Fixed Length = freeze into notes"),
+            PatternData::Melodic(p) if !p.is_empty() => {
+                self.message = Some("Pattern has notes - pick an empty pattern for the generator");
+            }
+            PatternData::Melodic(_) => {
+                pattern.data = PatternData::Generative(GenPattern::new(base, seed));
+                self.modified = true;
+            }
+        }
+    }
+
+    /// Fixed Length button: turn the generated melody into editable notes.
+    fn freeze_generator(&mut self) {
+        let pattern = self.seq.tracks[self.track].pat_mut();
+        if let PatternData::Generative(g) = &pattern.data {
+            pattern.data = PatternData::Melodic(g.freeze());
+            self.message = Some("Frozen: the melody is now ordinary notes");
+            self.modified = true;
+        }
+    }
+
+    fn edit_generator(&mut self, encoder: u8, delta: i32) {
+        let fine = self.shift;
+        let pattern = self.seq.tracks[self.track].pat_mut();
+        let length = pattern.length as i32;
+        let PatternData::Generative(g) = &mut pattern.data else { return };
+        let percent = |value: u8| adjust(fine, value as i32, delta, COARSE_PROBABILITY).clamp(0, 100) as u8;
+        match encoder {
+            0 => {
+                let new = adjust(fine, length, delta, COARSE_PATTERN_LENGTH);
+                pattern.set_length(new);
+            }
+            1 => g.pulses = (g.pulses as i32 + delta).clamp(0, length) as u8,
+            2 => g.rotate = (g.rotate as i32 + delta).rem_euclid(length) as u8,
+            3 => g.range = adjust(fine, g.range as i32, delta, COARSE_RANGE).clamp(1, MAX_RANGE as i32) as u8,
+            4 => g.contour = percent(g.contour),
+            5 => g.harmony = percent(g.harmony),
+            6 => g.evolve = percent(g.evolve),
+            _ => g.chance = percent(g.chance),
+        }
     }
 
     /// Stores the device settings (control channel, switch quantisation).
@@ -584,6 +670,7 @@ impl App {
         if let Some(scene) = self.pending_scene.take() {
             self.seq.cue_scene(scene as usize);
         }
+        self.seq.refresh_generated();
         // The new project may have other track types and lengths.
         self.lane = [0; TRACKS];
         self.page = [0; TRACKS];
@@ -641,6 +728,12 @@ impl App {
             let max = (self.seq.scale.max_position() - 7).max(0) as i16;
             let base = &mut self.base[self.track];
             *base = (*base + amount).clamp(0, max);
+            let base = *base;
+            // On a generative pattern the buttons move the melody itself.
+            if let PatternData::Generative(g) = &mut self.seq.tracks[self.track].pat_mut().data {
+                g.base = base as u8;
+                self.modified = true;
+            }
         }
         Ok(())
     }
@@ -683,7 +776,9 @@ impl App {
                 self.modified = true;
                 if !self.hold(held) && held.existed {
                     // Too many pads held to track this one: act as a plain tap.
-                    *self.seq.tracks[t].pat_mut().step_params_mut(lane, step) = Step::EMPTY;
+                    if let Some(params) = self.seq.tracks[t].pat_mut().step_params_mut(lane, step) {
+                        *params = Step::EMPTY;
+                    }
                 }
             }
             (PadRole::Lane(lane), PatternData::Drum(pattern)) => {
@@ -706,6 +801,14 @@ impl App {
                 }
                 if p * DRUM_STEPS_PER_PAGE < track.pat().length as usize {
                     self.page[t] = p as u8;
+                }
+            }
+            (PadRole::Cell { column, .. }, PatternData::Generative(g)) => {
+                // Any pad in a column drops (or brings back) that step's note.
+                let step = page * MELODIC_STEPS_PER_PAGE + column;
+                if step < length && !g.step(step).step.is_empty() {
+                    g.toggle_mute(step);
+                    self.modified = true;
                 }
             }
             (PadRole::Cell { column, row }, PatternData::Melodic(pattern)) => {
@@ -757,6 +860,7 @@ impl App {
                 match &mut track.pat_mut().data {
                     PatternData::Drum(p) => *p.step_mut(held.lane as usize, held.step as usize) = Step::EMPTY,
                     PatternData::Melodic(p) => p.step_mut(held.step as usize).remove(held.pitch),
+                    PatternData::Generative(_) => {}
                 }
             }
         } else if let (PadRole::Lane(lane), PatternData::Drum(p)) = (pad_role(track.kind(), pad), &track.pat().data) {
@@ -792,8 +896,11 @@ impl App {
                 }
                 Screen::Track => {
                     self.edit_track(i, delta);
-                    // Encoder 3 is the clock source, which is not part of the project.
-                    self.modified |= i != 2;
+                    self.modified = true;
+                }
+                Screen::Generator => {
+                    self.edit_generator(i, delta);
+                    self.modified = true;
                 }
                 Screen::Setup => self.edit_setup(i, delta),
                 Screen::Session | Screen::Project => self.dirty = false,
@@ -826,7 +933,7 @@ impl App {
         let fine = self.shift;
         let track = &mut self.seq.tracks[self.track];
         for held in self.held.iter_mut().flatten() {
-            let step = track.pat_mut().step_params_mut(held.lane as usize, held.step as usize);
+            let Some(step) = track.pat_mut().step_params_mut(held.lane as usize, held.step as usize) else { continue };
             match encoder {
                 0 => step.set_velocity(adjust(fine, step.velocity as i32, delta, COARSE_VELOCITY)),
                 1 => step.set_length(adjust(fine, step.length as i32, delta, COARSE_NOTE_LENGTH)),
@@ -848,14 +955,6 @@ impl App {
             1 => {
                 let Output::Midi { channel } = track.output;
                 track.output = Output::Midi { channel: (channel as i32 + delta).clamp(0, 15) as u8 };
-            }
-            2 => {
-                let playing = self.seq.is_playing();
-                self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
-                if playing && !self.clock.is_running() {
-                    // Source changed while playing: the transport stops.
-                    self.seq.stop(|_| {});
-                }
             }
             3 => {
                 if let PatternData::Drum(p) = &mut track.pat_mut().data {
@@ -1004,6 +1103,29 @@ impl App {
                     Rgb::DARK_GREY
                 }
             }
+            (PadRole::Cell { column, row }, PatternData::Generative(g)) => {
+                let step = page * MELODIC_STEPS_PER_PAGE + column;
+                let Some(pitch) = self.seq.scale.pitch_at(self.base[t] as i32 + row as i32) else {
+                    return Rgb::OFF;
+                };
+                if step >= length {
+                    return Rgb::OFF;
+                }
+                let has = g.step(step).has(pitch);
+                if has && g.is_muted(step) {
+                    Rgb::RED.dimmer() // dropped by the player
+                } else if position == Some(step) {
+                    if has { Rgb::WHITE } else { Rgb::GREEN.dimmer() }
+                } else if has {
+                    if g.step(step).step.velocity >= 100 { GENERATOR_COLOR } else { GENERATOR_COLOR.dim() }
+                } else if pitch.degree() == 0 {
+                    Rgb::CYAN.dimmer()
+                } else if column.is_multiple_of(4) {
+                    Rgb::GREY
+                } else {
+                    Rgb::DARK_GREY
+                }
+            }
             (PadRole::Cell { column, row }, PatternData::Melodic(p)) => {
                 let step = page * MELODIC_STEPS_PER_PAGE + column;
                 let Some(pitch) = self.seq.scale.pitch_at(self.base[t] as i32 + row as i32) else {
@@ -1040,6 +1162,7 @@ impl App {
             View::Session => Screen::Session,
             View::Note if self.scale_view => Screen::Scale,
             View::Note if self.any_held() => Screen::StepEdit,
+            View::Note if self.generator().is_some() => Screen::Generator,
             View::Note => Screen::Track,
         }
     }
@@ -1085,11 +1208,10 @@ impl App {
             Screen::Track => {
                 let lane = self.lane[t] as usize;
                 let Output::Midi { channel } = track.output;
-                let external = self.clock.source() == ClockSource::External;
                 let mut list = [
                     ("Length", fmt_buf!(8, "{} st", track.pat().length)),
                     ("Channel", fmt_buf!(8, "{}", channel + 1)),
-                    ("Clock", fmt_buf!(8, "{}", if external { "External" } else { "Internal" })),
+                    ("", fmt_buf!(8, "")),
                     ("", fmt_buf!(8, "")),
                 ];
                 if let PatternData::Drum(p) = &track.pat().data {
@@ -1107,7 +1229,7 @@ impl App {
                             lane + 1, track.active() + 1, track.pat().resolution.name(),
                             bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
                         ),
-                        PatternData::Melodic(_) => {
+                        PatternData::Melodic(_) | PatternData::Generative(_) => {
                             let low = scale.pitch_at(self.base[t] as i32).and_then(|p| scale.midi(p)).unwrap_or(0);
                             fmt_buf!(
                                 68, "{} {} from {}{}  P{} {}  {}.{} BPM  sw {}  pg {}/{}  {}",
@@ -1121,6 +1243,26 @@ impl App {
                 };
                 d.set_line(2, status.as_str());
                 track_cells(d, 3);
+            }
+            Screen::Generator => {
+                let Some(g) = self.generator() else { return };
+                let title = fmt_buf!(40, "GENERATOR  track {}  pattern {}", t + 1, track.active() + 1);
+                d.set_title(0, title.as_str());
+                cells(d, 1, &[
+                    ("Steps", fmt_buf!(8, "{}", track.pat().length)),
+                    ("Pulses", fmt_buf!(8, "{}", g.pulses.min(track.pat().length as u8))),
+                    ("Rotate", fmt_buf!(8, "{}", g.rotate)),
+                    ("Range", fmt_buf!(8, "{} notes", g.range)),
+                    ("Contour", fmt_buf!(8, "{}%", g.contour)),
+                    ("Harmony", fmt_buf!(8, "{}%", g.harmony)),
+                    ("Evolve", fmt_buf!(8, "{}%", g.evolve)),
+                    ("Chance", fmt_buf!(8, "{}%", g.chance)),
+                ]);
+                if message.is_empty() {
+                    d.set_line(3, "New = new melody   Fixed Length = freeze to notes   pad = drop note");
+                } else {
+                    d.set_line(3, message);
+                }
             }
             Screen::StepEdit => {
                 let held = self.held.iter().flatten();
@@ -1172,6 +1314,7 @@ impl App {
                 cells(d, 1, &[
                     ("Ctrl Ch", fmt_buf!(8, "{}", self.control_channel + 1)),
                     ("Switch", fmt_buf!(8, "{}", self.seq.quantize.name())),
+                    ("Clock", fmt_buf!(8, "{}", if sync == "EXT" { "External" } else { "Internal" })),
                 ]);
                 if !message.is_empty() {
                     d.set_line(2, message);
@@ -1219,6 +1362,8 @@ impl App {
             Rgb::WHITE
         } else if track.active() == pattern {
             Rgb::GREEN
+        } else if matches!(track.patterns[pattern].data, PatternData::Generative(_)) {
+            GENERATOR_COLOR
         } else if !track.patterns[pattern].is_empty() {
             kind_color(track.kind())
         } else {
@@ -1257,6 +1402,11 @@ impl App {
         push.set_button(Button::Session, on_if(session))?;
         push.set_button(Button::Browse, on_if(self.view == View::Project))?;
         push.set_button(Button::Device, on_if(self.view == View::Setup))?;
+        let generating = self.generator().is_some();
+        let note_view = self.view == View::Note;
+        push.set_button(Button::Automation, if melodic && note_view { on_if(generating) } else { MonoLed::Off })?;
+        push.set_button(Button::FixedLength, dim_if(generating && note_view))?;
+        push.set_button(Button::New, dim_if(generating && note_view))?;
         push.set_button(Button::Duplicate, if session { on_if(self.duplicate_held) } else { MonoLed::Off })?;
         for i in 0..8usize {
             let led = if matches!(self.view, View::Project | View::Setup) {
@@ -1355,6 +1505,12 @@ mod tests {
         app.on_push_event(PushEvent::ButtonPressed(Button::Shift), out).unwrap();
         turn_coarse(app, out, encoder, steps as i16);
         app.on_push_event(PushEvent::ButtonReleased(Button::Shift), out).unwrap();
+    }
+    /// Sets the clock source on the setup screen.
+    fn set_external_clock(app: &mut App, out: &mut Capture) {
+        button(app, out, Button::Device);
+        turn(app, out, 2, 1);
+        button(app, out, Button::Device);
     }
     fn run(app: &mut App, out: &mut Capture, from_us: u64, to_us: u64) {
         let mut t = from_us;
@@ -1464,7 +1620,7 @@ mod tests {
         assert_eq!(app.selected_track(), 2);
         tap(&mut app, &mut out, 0, 7, 100);
         out.0.clear();
-        turn(&mut app, &mut out, 2, 1);
+        set_external_clock(&mut app, &mut out);
         // Play does nothing as a slave.
         button(&mut app, &mut out, Button::Play);
         assert!(!app.seq.is_playing() && out.0.is_empty());
@@ -1563,7 +1719,7 @@ mod tests {
         // Song Position is followed as a clock slave only.
         app.on_midi_in(&MidiMessage::SongPosition(8), 0, &mut out).unwrap();
         assert_eq!(app.seq.ticks(), 0);
-        turn(&mut app, &mut out, 2, 1);
+        set_external_clock(&mut app, &mut out);
         app.on_midi_in(&MidiMessage::SongPosition(8), 0, &mut out).unwrap();
         assert_eq!(app.seq.ticks(), 8 * 24);
         app.on_midi_in(&MidiMessage::Realtime(crate::clock::MIDI_CONTINUE), 0, &mut out).unwrap();
@@ -1776,6 +1932,81 @@ mod tests {
         assert_eq!(fresh.seq.tracks[0].active(), 0);
         fresh.on_midi_in(&MidiMessage::ProgramChange { channel: 9, program: 2 }, 0, &mut out).unwrap();
         assert_eq!(fresh.seq.tracks[0].active(), 2);
+    }
+
+    #[test]
+    fn generator_workflow() {
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        let mut d = Display::new();
+        let title = |app: &App, d: &mut Display| {
+            app.render_display(d);
+            String::from_utf8_lossy(d.line(0)).into_owned()
+        };
+        let count = |app: &App| match &app.seq.tracks[4].pat().data {
+            PatternData::Generative(g) => (0..32).filter(|&s| !g.playable(s).step.is_empty()).count(),
+            PatternData::Melodic(p) => (0..32).filter(|&s| !p.step(s).step.is_empty()).count(),
+            PatternData::Drum(_) => 0,
+        };
+
+        // Not on drum tracks, not on patterns that already have notes.
+        button(&mut app, &mut out, Button::Automation);
+        assert!(app.generator().is_none() && app.message.is_some());
+        button(&mut app, &mut out, Button::Lower(4));
+        tap(&mut app, &mut out, 0, 0, 100);
+        button(&mut app, &mut out, Button::Automation);
+        assert!(app.generator().is_none());
+        tap(&mut app, &mut out, 0, 0, 100); // remove the note again
+        out.0.clear();
+
+        // On an empty melodic pattern the generator takes over the screen.
+        button(&mut app, &mut out, Button::Automation);
+        assert!(title(&app, &mut d).contains(" GENERATOR  track 5  pattern 1 "));
+        assert_eq!(count(&app), 5, "default: five pulses");
+        // Encoders 1-8 are the generator parameters.
+        turn(&mut app, &mut out, 1, 3);
+        assert_eq!(count(&app), 8);
+        turn_coarse(&mut app, &mut out, 0, -1); // steps 32 -> 24
+        assert_eq!(app.seq.tracks[4].pat().length, 24);
+        turn_coarse(&mut app, &mut out, 6, 2); // evolve 0 -> 25
+        assert_eq!(app.generator().unwrap().evolve, 25);
+        turn_coarse(&mut app, &mut out, 6, -2);
+
+        // New gives another melody with the same rhythm.
+        let melody = |app: &App| {
+            let g = app.generator().unwrap();
+            (0..24).map(|s| g.step(s).pitches[0].0).collect::<Vec<_>>()
+        };
+        let before = melody(&app);
+        button(&mut app, &mut out, Button::New);
+        assert_ne!(melody(&app), before);
+        assert_eq!(count(&app), 8);
+
+        // A pad in a note's column drops that note; pads elsewhere do nothing.
+        tap(&mut app, &mut out, 0, 5, 100);
+        assert_eq!(count(&app), 7);
+        tap(&mut app, &mut out, 1, 5, 100);
+        assert_eq!(count(&app), 7, "step 2 has no note");
+        assert!(out.0.is_empty(), "generator pads do not audition");
+
+        // Octave up moves the melody, and it plays.
+        let low = app.generator().unwrap().base;
+        button(&mut app, &mut out, Button::OctaveUp);
+        assert_eq!(app.generator().unwrap().base, low + 7);
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 3_100_000); // 24 steps = 3 s at 120 BPM
+        button(&mut app, &mut out, Button::Play);
+        assert_eq!(note_ons(&out).len(), 7, "one loop; the dropped first step stays silent in the next");
+        assert!(note_ons(&out).iter().all(|m| m[0] == 0x94 && m[1] >= 60));
+
+        // Fixed Length freezes it into ordinary notes with the same content.
+        button(&mut app, &mut out, Button::FixedLength);
+        assert!(app.generator().is_none());
+        assert!(matches!(app.seq.tracks[4].pat().data, PatternData::Melodic(_)));
+        assert_eq!(count(&app), 7);
+        assert!(!title(&app, &mut d).contains("GENERATOR"));
+        let mut push = Push::new(Capture::default());
+        app.render(&mut push).unwrap();
     }
 
     #[test]

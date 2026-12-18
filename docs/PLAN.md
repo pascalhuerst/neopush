@@ -142,10 +142,22 @@ To verify on hardware (new in this round)
 - [ ] Device: encoders 1/2 change control channel and switch timing; lower buttons flip empty tracks between Drum and Melodic
 - [ ] Settings survive a restart of `neopush`
 
+- [x] Generator on melodic tracks (first version): 8 parameters, seed, evolve, drop notes, freeze
+- [x] Clock source moved to the setup screen (encoder 3)
+
+To verify on hardware (new in this round)
+- [ ] Melodic track, empty pattern, Automation: GENERATOR screen appears, magenta notes on the grid
+- [ ] Each of the 8 encoders does what its label says, audibly
+- [ ] New gives a different melody; Evolve > 0 changes it from loop to loop
+- [ ] Tapping a column with a note drops it (red), tapping again brings it back
+- [ ] Fixed Length freezes; the notes can then be edited as usual
+- [ ] Save and reload a project with a generative pattern: same melody
+- [ ] Is the result musically useful? What is missing first?
+
 Next steps
-- [ ] Generative track type (see DESIGN.md)
+- [ ] Richer generation (see DESIGN.md) - driven by what the first version lacks in practice
 - [ ] Mark modified parameters on the display
-- [ ] More CCs for the Drop (density, swing, transpose)
+- [ ] More CCs for the Drop (density, swing, transpose, generator parameters)
 - [ ] Undo
 
 ## Milestone 3 — embedded target

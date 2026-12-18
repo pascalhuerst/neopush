@@ -176,12 +176,43 @@ All tracks
 | Play | Start / stop (when clock master) |
 | Tempo encoder | Tempo ±1 BPM, with Shift ±0.1 |
 | Swing encoder | Swing 0–12 ticks on every second sixteenth |
-| Encoder 1 / 2 / 3 | Loop length in steps / MIDI channel / clock source |
+| Encoder 1 / 2 | Loop length in steps / MIDI channel |
 | Hold step pad(s) + encoder 1–4 | Velocity / length / nudge / chance of the held steps; the display switches to these while holding |
 | Accent | Toggle: new steps get velocity 127 |
 | Scales | Opens the global scale: encoder 1 root, encoder 2 scale type |
 | Scene column (1/4 … 1/32t) | Step resolution of the active pattern of the selected track; the lit button shows it |
 | Session | Toggles the session view (below) |
+
+Generator (melodic tracks)
+
+A pattern on a melodic track is either played by hand (notes) or by the
+generator. The generator is a state of the *pattern*, not a third track type,
+so one track can hold hand-made and generated patterns side by side, and a
+generated melody can be frozen into notes in place.
+
+| Control | Function |
+|---|---|
+| Automation | Turn the generator on for the active pattern (must be empty). Lit while it is on |
+| Encoder 1 Steps | Pattern length |
+| Encoder 2 Pulses | Number of notes, spread evenly over the steps (euclidean) |
+| Encoder 3 Rotate | Shift the rhythm |
+| Encoder 4 Range | Pitch range in scale notes (1–24) above the lowest note |
+| Encoder 5 Contour | 0 % = stepwise motion, 100 % = leaps across the range |
+| Encoder 6 Harmony | Share of notes pulled onto root, third or fifth of the scale |
+| Encoder 7 Evolve | Share of notes re-rolled each time the pattern loops (0 = fixed) |
+| Encoder 8 Chance | Chance of each note to play |
+| New | New seed: another melody with the same settings |
+| Octave / Up / Down | Move the melody's register (and the view with it) |
+| Any pad in a note's column | Drop that note / bring it back (dropped notes show red) |
+| Fixed Length | Freeze: the melody as heard becomes ordinary editable notes |
+
+The result is deterministic: parameters + seed + scale always give the same
+melody, and everything (including what Evolve has changed so far) is saved
+with the project. Generated notes are magenta on the grid; generative
+patterns are magenta in the session view. Velocity is fixed for now (accent
+on every fourth step), every note is one step long. The MIDI channel of the
+track cannot be changed while the generator screen is shown (all eight
+encoders are taken); set it before, or freeze first.
 
 Session view
 
@@ -221,6 +252,7 @@ Setup screen (Device button)
 |---|---|
 | Encoder 1 | Control channel 1–16 for Program Change, Bank Select and control CCs |
 | Encoder 2 | Switch: when pattern, scene and project changes apply — Bar, Beat or Instant |
+| Encoder 3 | Clock source: Internal (master) or External (slave). Not stored |
 | Lower display buttons | Track type drum ↔ melodic. Only for a track whose patterns are all empty |
 
 Control channel and switch timing are device settings: saved when the setup
@@ -264,12 +296,10 @@ highest degree and are not shown on the grid.
 
 1. Project names and copy.
 2. More external control: CCs for density, swing, transpose.
-3. Generative track type, T-1 inspired: encoders shape a pattern instead of
-   placing notes — steps, pulses (euclidean), rotation, density, pitch
-   range, contour, repeats, randomness with a lockable seed. The pad grid
-   shows the result live as a piano roll; pads then edit or remove single
-   notes ("generate, then strip away"); "freeze" turns the result into an
-   ordinary editable pattern.
+3. Richer melody generation (the owner wants to go well beyond the first
+   version): velocity and note length shaping, repeats/ratchets, rests and
+   phrasing, chords, motif repetition and variation, call and response
+   between tracks, per-parameter locks, a second page of parameters.
 4. Undo, ratchets, parameter (CC) lanes.
 
 ## Companion to the Neuzeit Drop (*proposal*)

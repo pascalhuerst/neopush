@@ -8,7 +8,11 @@ use super::*;
 use crate::hal::Storage;
 use crate::scale::ScaleKind;
 
-const MAGIC: &[u8; 4] = b"NPP1";
+/// Current format. Version 1 (no generative patterns) is still readable.
+const MAGIC: &[u8; 4] = b"NPP2";
+const MAGIC_V1: &[u8; 4] = b"NPP1";
+const TAG_MELODIC: u8 = 0;
+const TAG_GENERATIVE: u8 = 1;
 const END: &[u8; 3] = b"END";
 
 #[derive(Debug)]
@@ -120,7 +124,15 @@ pub fn save<St: Storage>(seq: &Sequencer, bpm_tenths: u16, slot: u8, storage: &m
                         w.put(&step_bytes(&p.steps[lane][step]))?;
                     }
                 }
+                PatternData::Generative(g) => {
+                    w.put(&[TAG_GENERATIVE])?;
+                    w.put(&[g.pulses, g.rotate, g.range, g.contour, g.harmony, g.evolve, g.chance, g.base])?;
+                    w.put(&g.seed.to_le_bytes())?;
+                    w.put(&g.muted.to_le_bytes())?;
+                    w.put(&g.mutations)?;
+                }
                 PatternData::Melodic(p) => {
+                    w.put(&[TAG_MELODIC])?;
                     let used = || (0..MAX_STEPS).filter(|&s| !p.steps[s].step.is_empty());
                     w.put(&(used().count() as u16).to_le_bytes())?;
                     for step in used() {
@@ -152,11 +164,20 @@ pub fn load<St: Storage>(seq: &mut Sequencer, slot: u8, storage: &mut St) -> Res
     if result.is_err() {
         seq.clear();
     }
+    seq.refresh_generated();
     result.map(Some)
 }
 
 fn read_into<St: Storage>(seq: &mut Sequencer, r: &mut Reader<'_, St>) -> Result<u16, LoadError<St::Error>> {
-    r.expect(MAGIC)?;
+    let mut magic = [0u8; 4];
+    for byte in magic.iter_mut() {
+        *byte = r.u8()?;
+    }
+    let version = match &magic {
+        m if m == MAGIC => 2,
+        m if m == MAGIC_V1 => 1,
+        _ => return Err(LoadError::Format),
+    };
     let root = r.below(12)? as u8;
     seq.scale = Scale::new(root, ScaleKind::ALL[r.below(ScaleKind::ALL.len())?]);
     seq.swing = r.u8()?.min(MAX_SWING);
@@ -184,6 +205,26 @@ fn read_into<St: Storage>(seq: &mut Sequencer, r: &mut Reader<'_, St>) -> Result
                         p.steps[lane][step] = r.step()?;
                     }
                 }
+                PatternData::Melodic(_) if version >= 2 && r.below(2)? as u8 == TAG_GENERATIVE => {
+                    let mut g = GenPattern::new(0, 0);
+                    g.pulses = r.u8()?;
+                    g.rotate = r.u8()?;
+                    g.range = r.u8()?.clamp(1, generate::MAX_RANGE);
+                    g.contour = r.u8()?.min(100);
+                    g.harmony = r.u8()?.min(100);
+                    g.evolve = r.u8()?.min(100);
+                    g.chance = r.u8()?.min(100);
+                    g.base = r.u8()?;
+                    g.seed = r.u16()? as u32 | (r.u16()? as u32) << 16;
+                    for shift in [0, 16, 32, 48] {
+                        g.muted |= (r.u16()? as u64) << shift;
+                    }
+                    for mutation in g.mutations.iter_mut() {
+                        *mutation = r.u8()?;
+                    }
+                    pattern.data = PatternData::Generative(g);
+                }
+                PatternData::Generative(_) => return Err(LoadError::Format),
                 PatternData::Melodic(p) => {
                     for _ in 0..r.u16()? {
                         let step = r.below(MAX_STEPS)?;
@@ -266,6 +307,13 @@ pub(crate) mod tests {
             p.step_mut(63).add(Pitch::new(5, 3), 77);
             p.step_mut(63).add(Pitch::new(3, 0), 77);
         }
+        let mut g = GenPattern::new(30, 0xDEAD_BEEF);
+        g.pulses = 7;
+        g.evolve = 40;
+        g.toggle_mute(63);
+        g.mutations[3] = 9;
+        seq.tracks[5].patterns[2].data = PatternData::Generative(g);
+        seq.refresh_generated();
         seq
     }
 
@@ -289,9 +337,53 @@ pub(crate) mod tests {
         let PatternData::Melodic(p) = &loaded.tracks[6].patterns[7].data else { panic!() };
         assert!(p.step(63).has(Pitch::new(5, 3)) && p.step(63).has(Pitch::new(3, 0)));
         assert_eq!(p.step(63).step.velocity, 77);
+        let PatternData::Generative(g) = &loaded.tracks[5].patterns[2].data else { panic!() };
+        let PatternData::Generative(original) = &seq.tracks[5].patterns[2].data else { panic!() };
+        assert_eq!(g, original, "generator parameters, seed, drops and the melody itself");
         // Saving the loaded project gives identical bytes.
         save(&loaded, 1337, 5, &mut storage).unwrap();
         assert_eq!(storage.slots[&4], storage.slots[&5]);
+    }
+
+    #[test]
+    fn version_1_projects_still_load() {
+        // A version 1 file is a version 2 file without the per-pattern type
+        // byte on melodic tracks. Build one from a project without generators.
+        let mut seq = Box::new(Sequencer::new());
+        if let PatternData::Melodic(p) = &mut seq.tracks[7].patterns[0].data {
+            p.step_mut(1).add(Pitch::new(4, 4), 64);
+        }
+        let mut storage = MemStorage::default();
+        save(&seq, 1200, 0, &mut storage).unwrap();
+        let v2 = storage.slots[&0].clone();
+        let mut v1 = b"NPP1".to_vec();
+        let mut i = 4 + 5; // magic + header
+        v1.extend_from_slice(&v2[4..i]);
+        for track in 0..TRACKS {
+            v1.extend_from_slice(&v2[i..i + 4]);
+            i += 4;
+            for _ in 0..PATTERNS {
+                v1.extend_from_slice(&v2[i..i + 2]);
+                i += 2;
+                if track < 4 {
+                    let count = u16::from_le_bytes([v2[i + 18], v2[i + 19]]) as usize;
+                    v1.extend_from_slice(&v2[i..i + 20 + count * 6]);
+                    i += 20 + count * 6;
+                } else {
+                    i += 1; // drop the type byte
+                    let count = u16::from_le_bytes([v2[i], v2[i + 1]]) as usize;
+                    v1.extend_from_slice(&v2[i..i + 2 + count * 9]);
+                    i += 2 + count * 9;
+                }
+            }
+        }
+        v1.extend_from_slice(&v2[i..]);
+        assert_eq!(v1.len(), v2.len() - 32);
+        storage.slots.insert(1, v1);
+        let mut loaded = Box::new(Sequencer::new());
+        assert_eq!(load(&mut loaded, 1, &mut storage).unwrap(), Some(1200));
+        let PatternData::Melodic(p) = &loaded.tracks[7].patterns[0].data else { panic!() };
+        assert!(p.step(1).has(Pitch::new(4, 4)));
     }
 
     #[test]

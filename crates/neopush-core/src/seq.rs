@@ -5,10 +5,12 @@
 //! nothing about MIDI ports or the Push; it turns ticks into [`NoteEvent`]s
 //! which the caller routes to the track's output.
 
+pub mod generate;
 pub mod project;
 
 use crate::clock::PPQN;
 use crate::scale::{Pitch, Scale, ScaleKind};
+use generate::GenPattern;
 
 pub const TRACKS: usize = 8;
 /// Sounds per drum track.
@@ -292,6 +294,8 @@ impl Default for MelodicPattern {
 pub enum PatternData {
     Drum(DrumPattern),
     Melodic(MelodicPattern),
+    /// A melodic pattern computed by the generator. Lives on melodic tracks.
+    Generative(GenPattern),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,19 +331,23 @@ impl Pattern {
         match &self.data {
             PatternData::Drum(p) => p.is_empty(),
             PatternData::Melodic(p) => p.is_empty(),
+            PatternData::Generative(_) => false,
         }
     }
-    /// The shared parameters of a step. `lane` is ignored for melodic patterns.
-    pub fn step_params_mut(&mut self, lane: usize, step: usize) -> &mut Step {
+    /// The shared parameters of a manually entered step, if the pattern has
+    /// such steps. `lane` is ignored for melodic patterns.
+    pub fn step_params_mut(&mut self, lane: usize, step: usize) -> Option<&mut Step> {
         match &mut self.data {
-            PatternData::Drum(p) => p.step_mut(lane, step),
-            PatternData::Melodic(p) => &mut p.step_mut(step).step,
+            PatternData::Drum(p) => Some(p.step_mut(lane, step)),
+            PatternData::Melodic(p) => Some(&mut p.step_mut(step).step),
+            PatternData::Generative(_) => None,
         }
     }
     pub fn step_params(&self, lane: usize, step: usize) -> &Step {
         match &self.data {
             PatternData::Drum(p) => p.step(lane, step),
             PatternData::Melodic(p) => &p.step(step).step,
+            PatternData::Generative(p) => &p.step(step).step,
         }
     }
 }
@@ -385,7 +393,7 @@ impl Track {
     pub fn kind(&self) -> TrackKind {
         match self.patterns[0].data {
             PatternData::Drum(_) => TrackKind::Drum,
-            PatternData::Melodic(_) => TrackKind::Melodic,
+            PatternData::Melodic(_) | PatternData::Generative(_) => TrackKind::Melodic,
         }
     }
     /// Changes the track type. Only possible while every pattern of the
@@ -393,6 +401,9 @@ impl Track {
     pub fn set_kind(&mut self, kind: TrackKind) -> bool {
         if self.patterns.iter().any(|p| !p.is_empty()) {
             return false;
+        }
+        if kind == self.kind() {
+            return true;
         }
         for pattern in self.patterns.iter_mut() {
             let (length, resolution) = (pattern.length, pattern.resolution);
@@ -523,6 +534,18 @@ impl Sequencer {
         }
     }
 
+    /// Recomputes every generative pattern. Call after changing generator
+    /// parameters, a pattern length or the scale.
+    pub fn refresh_generated(&mut self) {
+        let scale = self.scale;
+        for pattern in self.tracks.iter_mut().flat_map(|t| t.patterns.iter_mut()) {
+            let length = pattern.length as usize;
+            if let PatternData::Generative(g) = &mut pattern.data {
+                g.generate(length, &scale);
+            }
+        }
+    }
+
     /// Asks a track to switch to another pattern. While playing the switch
     /// happens on the next bar line, or right away if the bar has only just
     /// begun (so a change sent exactly on the bar line is not a bar late).
@@ -602,14 +625,17 @@ impl Sequencer {
         }
         let swing = self.swing.min(MAX_SWING) as i32;
         let scale = self.scale;
-        let rng = &mut self.rng;
-        let mut chance = |probability: u8| {
+        let rng = core::cell::Cell::new(self.rng);
+        let random = || {
             // xorshift32
-            *rng ^= *rng << 13;
-            *rng ^= *rng >> 17;
-            *rng ^= *rng << 5;
-            probability >= 100 || (*rng % 100) < probability as u32
+            let mut x = rng.get();
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            rng.set(x);
+            x
         };
+        let chance = |probability: u8| probability >= 100 || (random() % 100) < probability as u32;
 
         for (t, track) in self.tracks.iter_mut().enumerate() {
             let t = t as u8;
@@ -629,10 +655,19 @@ impl Sequencer {
             if *muted {
                 continue;
             }
-            let pattern = &patterns[*active as usize];
+            let pattern = &mut patterns[*active as usize];
             let tps = pattern.resolution.ticks();
             let length = pattern.length as usize;
-            let pos = self.tick.wrapping_sub(*origin) % (length as u32 * tps);
+            let elapsed = self.tick.wrapping_sub(*origin);
+            let pos = elapsed % (length as u32 * tps);
+            if let PatternData::Generative(g) = &mut pattern.data {
+                // Each time the pattern loops, the generator may re-roll notes.
+                if pos == 0 && elapsed > 0 && g.evolve > 0 {
+                    g.evolve(&random);
+                    g.generate(length, &scale);
+                }
+            }
+            let pattern = &*pattern;
             let current = (pos / tps) as usize;
             let offset = (pos % tps) as i32;
             let tps = tps as i32;
@@ -657,8 +692,12 @@ impl Sequencer {
                             }
                         }
                     }
-                    PatternData::Melodic(p) => {
-                        let ms = p.steps[index];
+                    PatternData::Melodic(_) | PatternData::Generative(_) => {
+                        let ms = match &pattern.data {
+                            PatternData::Generative(g) => g.playable(index),
+                            PatternData::Melodic(p) => p.steps[index],
+                            PatternData::Drum(_) => MelodicStep::EMPTY,
+                        };
                         if due(&ms.step) && chance(ms.step.probability) {
                             for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(pitch)) {
                                 fire(t, *output, voices, note, ms.step.velocity, note_ticks(&ms.step), &mut out);
@@ -668,6 +707,7 @@ impl Sequencer {
                 }
             }
         }
+        self.rng = rng.get();
         self.tick = self.tick.wrapping_add(1);
     }
 }
@@ -839,6 +879,45 @@ mod tests {
         assert_eq!(seq.tracks[0].kind(), TrackKind::Melodic);
         melodic(&mut seq, 0).step_mut(0).add(Pitch::new(4, 0), 100);
         assert!(!seq.tracks[0].set_kind(TrackKind::Drum), "a track with notes keeps its type");
+    }
+
+    #[test]
+    fn generative_patterns_play_and_evolve() {
+        let mut seq = Sequencer::new();
+        seq.scale = Scale::new(0, ScaleKind::Major);
+        let mut g = GenPattern::new(28, 5);
+        g.pulses = 4;
+        g.range = 8;
+        g.contour = 100;
+        g.harmony = 0;
+        let pattern = seq.tracks[4].pat_mut();
+        pattern.set_length(8);
+        pattern.data = PatternData::Generative(g);
+        seq.refresh_generated();
+        seq.start();
+        let loop_ticks = 8 * TICKS_PER_STEP;
+        let first: Vec<(u32, u8)> = run(&mut seq, loop_ticks).iter().filter(|e| e.2 > 0).map(|e| (e.0, e.1)).collect();
+        assert_eq!(first.iter().map(|e| e.0).collect::<Vec<_>>(), vec![0, 48, 96, 144], "4 pulses over 8 steps");
+        assert!(first.iter().all(|e| (48..=60).contains(&e.1)), "within an octave above C3: {first:?}");
+        // Without evolve every loop is identical.
+        let second: Vec<u8> = run(&mut seq, loop_ticks).iter().filter(|e| e.2 > 0).map(|e| e.1).collect();
+        assert_eq!(second, first.iter().map(|e| e.1).collect::<Vec<_>>());
+        // With full evolve the melody changes from loop to loop.
+        if let PatternData::Generative(g) = &mut seq.tracks[4].pat_mut().data {
+            g.evolve = 100;
+        }
+        let mut variants = std::collections::HashSet::new();
+        for _ in 0..6 {
+            let notes: Vec<u8> = run(&mut seq, loop_ticks).iter().filter(|e| e.2 > 0).map(|e| e.1).collect();
+            assert_eq!(notes.len(), 4, "the rhythm stays");
+            variants.insert(notes);
+        }
+        assert!(variants.len() >= 3, "got {variants:?}");
+        // A dropped note stays silent.
+        if let PatternData::Generative(g) = &mut seq.tracks[4].pat_mut().data {
+            g.toggle_mute(0);
+        }
+        assert_eq!(ons(&run(&mut seq, loop_ticks)).len(), 3);
     }
 
     #[test]
