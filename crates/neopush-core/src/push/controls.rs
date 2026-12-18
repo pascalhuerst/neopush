@@ -60,8 +60,9 @@ macro_rules! plain_buttons {
             Upper(u8),
             /// Lower row under the display ("state"), `0..8` from the left. CC 102..=109.
             Lower(u8),
-            /// Scene / time division column right of the pads, `0..8` from the
-            /// TOP (0 = "1/4" ... 7 = "1/32t"). CC 43 down to 36.
+            /// Scene / time division column right of the pads, `0..8`:
+            /// 0 = CC 43 = the button labelled "1/32t" ... 7 = CC 36 = "1/4"
+            /// (verified on hardware). Assumed to run top to bottom.
             Scene(u8),
         }
 

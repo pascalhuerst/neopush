@@ -110,10 +110,21 @@ To verify on hardware (new in this round)
 - [ ] Scales: encoder 1 root, encoder 2 scale; melodies follow the change
 - [ ] Left/Right page through steps on both track types
 
+- [x] Step resolution per pattern on the scene column
+- [x] 8 patterns per track, session view, scenes, bar-quantised switching
+- [x] External control: Program Change = scene, CC 20-27 = mutes, Song Position
+
+To verify on hardware (new in this round)
+- [ ] Scene column: lit button = resolution; changing it changes the playback speed of that track only
+- [ ] Session button: pattern grid appears; tapping a pad switches that track at the next bar; scene buttons switch all tracks
+- [ ] Duplicate + pad copies, Delete + pad clears a pattern
+- [ ] With the Drop (or any sender) on channel 16: Program Change 0-7 switches scenes on the bar; CC 20-27 mutes tracks
+- [ ] Drop as clock master: start/stop followed; beatjump (Song Position enabled on the Drop) moves the playhead
+
 Next steps
-- [ ] Step resolution via the scene column
-- [ ] Patterns, scenes, projects, persistence
-- [ ] External control: Program Change / Bank Select / Song Position / CC (Drop companion, see DESIGN.md)
+- [ ] Projects + persistence (storage trait), Bank Select = project
+- [ ] Setup page (control channel, quantisation, track types)
+- [ ] Show armed scene changes more clearly; mark modified parameters on the display
 - [ ] Generative track type (see DESIGN.md)
 - [ ] Undo
 

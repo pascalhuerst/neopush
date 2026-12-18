@@ -11,17 +11,70 @@ use crate::scale::{Pitch, Scale, ScaleKind};
 pub const TRACKS: usize = 8;
 /// Sounds per drum track.
 pub const LANES: usize = 16;
-pub const MAX_STEPS: usize = 128;
+pub const MAX_STEPS: usize = 64;
+/// Patterns per track. A scene is the same pattern number on every track.
+pub const PATTERNS: usize = 8;
 /// Notes a melodic step can hold.
 pub const CHORD: usize = 4;
-/// Steps are sixteenth notes for now.
+/// Ticks of a sixteenth note, the default step.
 pub const TICKS_PER_STEP: u32 = PPQN / 4;
-/// Note lengths are stored in quarters of a step.
-pub const TICKS_PER_LENGTH_UNIT: u32 = TICKS_PER_STEP / 4;
-/// Largest swing: delays every second step by half a step.
+/// Pattern changes are quantised to bars of four quarter notes.
+pub const TICKS_PER_BAR: u32 = PPQN * 4;
+/// Largest swing, in ticks at sixteenth resolution: half a step.
 pub const MAX_SWING: u8 = (TICKS_PER_STEP / 2) as u8;
-/// Largest nudge in ticks, either direction.
+/// Largest nudge in ticks, either direction. Clamped to less than a step
+/// at finer resolutions.
 pub const MAX_NUDGE: i8 = (TICKS_PER_STEP / 2) as i8 - 1;
+
+/// How long one step of a pattern is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolution {
+    Quarter,
+    QuarterTriplet,
+    Eighth,
+    EighthTriplet,
+    Sixteenth,
+    SixteenthTriplet,
+    ThirtySecond,
+    ThirtySecondTriplet,
+}
+
+impl Resolution {
+    /// In the order of the Push's scene buttons, top to bottom.
+    pub const ALL: [Resolution; 8] = [
+        Resolution::Quarter, Resolution::QuarterTriplet, Resolution::Eighth,
+        Resolution::EighthTriplet, Resolution::Sixteenth, Resolution::SixteenthTriplet,
+        Resolution::ThirtySecond, Resolution::ThirtySecondTriplet,
+    ];
+
+    pub const fn ticks(self) -> u32 {
+        match self {
+            Resolution::Quarter => PPQN,
+            Resolution::QuarterTriplet => PPQN * 2 / 3,
+            Resolution::Eighth => PPQN / 2,
+            Resolution::EighthTriplet => PPQN / 3,
+            Resolution::Sixteenth => PPQN / 4,
+            Resolution::SixteenthTriplet => PPQN / 6,
+            Resolution::ThirtySecond => PPQN / 8,
+            Resolution::ThirtySecondTriplet => PPQN / 12,
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Resolution::Quarter => "1/4",
+            Resolution::QuarterTriplet => "1/4t",
+            Resolution::Eighth => "1/8",
+            Resolution::EighthTriplet => "1/8t",
+            Resolution::Sixteenth => "1/16",
+            Resolution::SixteenthTriplet => "1/16t",
+            Resolution::ThirtySecond => "1/32",
+            Resolution::ThirtySecondTriplet => "1/32t",
+        }
+    }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&r| r == self).unwrap_or(4)
+    }
+}
 /// Simultaneously sounding notes per track.
 const VOICES: usize = 16;
 
@@ -47,7 +100,7 @@ pub struct NoteEvent {
 pub struct Step {
     /// `1..=127`, 0 = the step is empty.
     pub velocity: u8,
-    /// Note length in quarter steps, `1..=255`.
+    /// Note length in quarters of a step, `1..=255`.
     pub length: u8,
     /// Offset from the grid in ticks, `-MAX_NUDGE..=MAX_NUDGE`.
     pub nudge: i8,
@@ -111,6 +164,9 @@ impl DrumPattern {
     }
     pub fn lane_has_steps(&self, lane: usize, length: usize) -> bool {
         self.steps[lane][..length].iter().any(|s| !s.is_empty())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.steps.iter().flatten().all(|s| s.is_empty())
     }
     pub fn is_lane_muted(&self, lane: usize) -> bool {
         self.lane_muted & (1 << lane) != 0
@@ -182,6 +238,9 @@ impl MelodicPattern {
     pub fn step_mut(&mut self, step: usize) -> &mut MelodicStep {
         &mut self.steps[step]
     }
+    pub fn is_empty(&self) -> bool {
+        self.steps.iter().all(|s| s.step.is_empty())
+    }
 }
 
 impl Default for MelodicPattern {
@@ -190,13 +249,12 @@ impl Default for MelodicPattern {
     }
 }
 
-/// The type of a track together with its pattern data. A track's type is
-/// fixed when the project is set up.
-// No allocator, so the large variant cannot be boxed; every track reserves
+/// The notes of a pattern; the variant is the track type.
+// No allocator, so the large variant cannot be boxed; every pattern reserves
 // the space of a drum pattern.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
-pub enum Pattern {
+pub enum PatternData {
     Drum(DrumPattern),
     Melodic(MelodicPattern),
 }
@@ -207,6 +265,50 @@ pub enum TrackKind {
     Melodic,
 }
 
+/// One pattern of a track: its notes plus loop length and step resolution.
+#[derive(Clone)]
+pub struct Pattern {
+    /// Loop length in steps, `1..=MAX_STEPS`.
+    pub length: u16,
+    pub resolution: Resolution,
+    pub data: PatternData,
+}
+
+impl Pattern {
+    pub const fn new(kind: TrackKind) -> Self {
+        Self {
+            length: 32,
+            resolution: Resolution::Sixteenth,
+            data: match kind {
+                TrackKind::Drum => PatternData::Drum(DrumPattern::new()),
+                TrackKind::Melodic => PatternData::Melodic(MelodicPattern::new()),
+            },
+        }
+    }
+    pub fn set_length(&mut self, length: i32) {
+        self.length = length.clamp(1, MAX_STEPS as i32) as u16;
+    }
+    pub fn is_empty(&self) -> bool {
+        match &self.data {
+            PatternData::Drum(p) => p.is_empty(),
+            PatternData::Melodic(p) => p.is_empty(),
+        }
+    }
+    /// The shared parameters of a step. `lane` is ignored for melodic patterns.
+    pub fn step_params_mut(&mut self, lane: usize, step: usize) -> &mut Step {
+        match &mut self.data {
+            PatternData::Drum(p) => p.step_mut(lane, step),
+            PatternData::Melodic(p) => &mut p.step_mut(step).step,
+        }
+    }
+    pub fn step_params(&self, lane: usize, step: usize) -> &Step {
+        match &self.data {
+            PatternData::Drum(p) => p.step(lane, step),
+            PatternData::Melodic(p) => &p.step(step).step,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Voice {
     note: u8,
@@ -214,13 +316,18 @@ struct Voice {
     left: u16,
 }
 
+/// A track: a fixed type, an output and [`PATTERNS`] patterns of which one
+/// is active (playing and being edited).
 #[derive(Clone)]
 pub struct Track {
     pub output: Output,
-    /// Loop length in steps, `1..=MAX_STEPS`.
-    pub length: u16,
     pub muted: bool,
-    pub pattern: Pattern,
+    pub patterns: [Pattern; PATTERNS],
+    active: u8,
+    /// Pattern to switch to at the next bar line.
+    cued: Option<u8>,
+    /// Tick at which the active pattern started.
+    origin: u32,
     voices: [Voice; VOICES],
 }
 
@@ -228,41 +335,42 @@ impl Track {
     pub const fn new(kind: TrackKind, channel: u8) -> Self {
         Self {
             output: Output::Midi { channel },
-            length: 32,
             muted: false,
-            pattern: match kind {
-                TrackKind::Drum => Pattern::Drum(DrumPattern::new()),
-                TrackKind::Melodic => Pattern::Melodic(MelodicPattern::new()),
-            },
+            patterns: [
+                Pattern::new(kind), Pattern::new(kind), Pattern::new(kind), Pattern::new(kind),
+                Pattern::new(kind), Pattern::new(kind), Pattern::new(kind), Pattern::new(kind),
+            ],
+            active: 0,
+            cued: None,
+            origin: 0,
             voices: [Voice { note: 0, left: 0 }; VOICES],
         }
     }
 
     pub fn kind(&self) -> TrackKind {
-        match self.pattern {
-            Pattern::Drum(_) => TrackKind::Drum,
-            Pattern::Melodic(_) => TrackKind::Melodic,
+        match self.patterns[0].data {
+            PatternData::Drum(_) => TrackKind::Drum,
+            PatternData::Melodic(_) => TrackKind::Melodic,
         }
     }
-    pub fn set_length(&mut self, length: i32) {
-        self.length = length.clamp(1, MAX_STEPS as i32) as u16;
+    /// Index of the active pattern.
+    pub fn active(&self) -> usize {
+        self.active as usize
+    }
+    /// Index of the pattern waiting for the next bar line, if any.
+    pub fn cued(&self) -> Option<usize> {
+        self.cued.map(|c| c as usize)
+    }
+    /// The active pattern.
+    pub fn pat(&self) -> &Pattern {
+        &self.patterns[self.active as usize]
+    }
+    pub fn pat_mut(&mut self) -> &mut Pattern {
+        &mut self.patterns[self.active as usize]
     }
     /// True while the sequencer is sounding this MIDI note on the track.
     pub fn is_sounding(&self, note: u8) -> bool {
         self.voices.iter().any(|v| v.left > 0 && v.note == note)
-    }
-    /// The shared parameters of a step. `lane` is ignored for melodic tracks.
-    pub fn step_params_mut(&mut self, lane: usize, step: usize) -> &mut Step {
-        match &mut self.pattern {
-            Pattern::Drum(p) => p.step_mut(lane, step),
-            Pattern::Melodic(p) => &mut p.step_mut(step).step,
-        }
-    }
-    pub fn step_params(&self, lane: usize, step: usize) -> &Step {
-        match &self.pattern {
-            Pattern::Drum(p) => p.step(lane, step),
-            Pattern::Melodic(p) => &p.step(step).step,
-        }
     }
 }
 
@@ -273,10 +381,9 @@ fn fire(
     voices: &mut [Voice; VOICES],
     note: u8,
     velocity: u8,
-    length: u8,
+    ticks: u16,
     out: &mut impl FnMut(NoteEvent),
 ) {
-    let ticks = (length.max(1) as u32 * TICKS_PER_LENGTH_UNIT) as u16;
     let slot = match voices.iter().position(|v| v.left > 0 && v.note == note) {
         Some(i) => Some(i), // retrigger
         None => voices.iter().position(|v| v.left == 0),
@@ -341,8 +448,47 @@ impl Sequencer {
 
     /// Starts playback from the beginning.
     pub fn start(&mut self) {
-        self.tick = 0;
+        self.locate(0);
         self.playing = true;
+    }
+    /// Moves the playhead to a position in sixteenth notes (MIDI Song
+    /// Position). All patterns are aligned to the start of the song.
+    pub fn locate(&mut self, sixteenths: u32) {
+        self.tick = sixteenths * TICKS_PER_STEP;
+        for track in self.tracks.iter_mut() {
+            track.origin = 0;
+            if let Some(next) = track.cued.take() {
+                track.active = next;
+            }
+        }
+    }
+
+    /// Asks a track to switch to another pattern. While playing the switch
+    /// happens on the next bar line, or right away if the bar has only just
+    /// begun (so a change sent exactly on the bar line is not a bar late).
+    pub fn cue(&mut self, track: usize, pattern: usize) {
+        let pattern = pattern.min(PATTERNS - 1) as u8;
+        let into_bar = self.tick % TICKS_PER_BAR;
+        let track = &mut self.tracks[track];
+        if !self.playing {
+            track.active = pattern;
+            track.cued = None;
+            track.origin = 0;
+        } else if pattern == track.active {
+            track.cued = None;
+        } else if self.tick > 0 && into_bar <= TICKS_PER_STEP {
+            track.active = pattern;
+            track.cued = None;
+            track.origin = self.tick - into_bar;
+        } else {
+            track.cued = Some(pattern);
+        }
+    }
+    /// Cues the same pattern number on every track.
+    pub fn cue_scene(&mut self, scene: usize) {
+        for track in 0..TRACKS {
+            self.cue(track, scene);
+        }
     }
     /// Resumes playback where it was stopped.
     pub fn resume(&mut self) {
@@ -364,8 +510,10 @@ impl Sequencer {
         if !self.playing || self.tick == 0 {
             return None;
         }
-        let length = self.tracks[track].length as u32;
-        Some((((self.tick - 1) / TICKS_PER_STEP) % length) as usize)
+        let track = &self.tracks[track];
+        let pattern = track.pat();
+        let ticks = (self.tick - 1).wrapping_sub(track.origin);
+        Some(((ticks / pattern.resolution.ticks()) % pattern.length as u32) as usize)
     }
 
     /// Advances playback by one tick.
@@ -383,11 +531,15 @@ impl Sequencer {
             *rng ^= *rng << 5;
             probability >= 100 || (*rng % 100) < probability as u32
         };
-        const TPS: i32 = TICKS_PER_STEP as i32;
 
         for (t, track) in self.tracks.iter_mut().enumerate() {
             let t = t as u8;
-            let Track { output, length, muted, pattern, voices } = track;
+            if let (Some(next), true) = (track.cued, self.tick.is_multiple_of(TICKS_PER_BAR)) {
+                track.active = next;
+                track.cued = None;
+                track.origin = self.tick;
+            }
+            let Track { output, muted, patterns, active, origin, voices, .. } = track;
             // Note offs first so a retrigger on the same tick works.
             for voice in voices.iter_mut().filter(|v| v.left > 0) {
                 voice.left -= 1;
@@ -398,34 +550,39 @@ impl Sequencer {
             if *muted {
                 continue;
             }
-            let length = *length as usize;
-            let pos = self.tick % (length as u32 * TICKS_PER_STEP);
-            let current = (pos / TICKS_PER_STEP) as usize;
-            let offset = (pos % TICKS_PER_STEP) as i32;
+            let pattern = &patterns[*active as usize];
+            let tps = pattern.resolution.ticks();
+            let length = pattern.length as usize;
+            let pos = self.tick.wrapping_sub(*origin) % (length as u32 * tps);
+            let current = (pos / tps) as usize;
+            let offset = (pos % tps) as i32;
+            let tps = tps as i32;
+            let swing = swing * tps / TICKS_PER_STEP as i32;
+            let note_ticks = |step: &Step| (step.length.max(1) as i32 * tps / 4).max(1) as u16;
             // A step fires at grid + swing + nudge. Late steps fire inside
             // their own grid slot, early (negative) ones at the end of the
             // previous slot, so both the current and the next step are candidates.
             for (index, early) in [(current, false), ((current + 1) % length, true)] {
                 let due = |step: &Step| {
                     let shift = (if index % 2 == 1 { swing } else { 0 } + step.nudge as i32)
-                        .clamp(-(TPS - 1), TPS - 1);
+                        .clamp(-(tps - 1), tps - 1);
                     !step.is_empty()
-                        && if early { shift < 0 && offset == TPS + shift } else { shift >= 0 && offset == shift }
+                        && if early { shift < 0 && offset == tps + shift } else { shift >= 0 && offset == shift }
                 };
-                match pattern {
-                    Pattern::Drum(p) => {
+                match &pattern.data {
+                    PatternData::Drum(p) => {
                         for lane in 0..LANES {
                             let step = p.steps[lane][index];
                             if due(&step) && !p.is_lane_muted(lane) && chance(step.probability) {
-                                fire(t, *output, voices, p.notes[lane], step.velocity, step.length, &mut out);
+                                fire(t, *output, voices, p.notes[lane], step.velocity, note_ticks(&step), &mut out);
                             }
                         }
                     }
-                    Pattern::Melodic(p) => {
+                    PatternData::Melodic(p) => {
                         let ms = p.steps[index];
                         if due(&ms.step) && chance(ms.step.probability) {
                             for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(pitch)) {
-                                fire(t, *output, voices, note, ms.step.velocity, ms.step.length, &mut out);
+                                fire(t, *output, voices, note, ms.step.velocity, note_ticks(&ms.step), &mut out);
                             }
                         }
                     }
@@ -450,14 +607,14 @@ mod tests {
     }
 
     fn drum(seq: &mut Sequencer, track: usize) -> &mut DrumPattern {
-        match &mut seq.tracks[track].pattern {
-            Pattern::Drum(p) => p,
+        match &mut seq.tracks[track].pat_mut().data {
+            PatternData::Drum(p) => p,
             _ => panic!("not a drum track"),
         }
     }
     fn melodic(seq: &mut Sequencer, track: usize) -> &mut MelodicPattern {
-        match &mut seq.tracks[track].pattern {
-            Pattern::Melodic(p) => p,
+        match &mut seq.tracks[track].pat_mut().data {
+            PatternData::Melodic(p) => p,
             _ => panic!("not a melodic track"),
         }
     }
@@ -479,7 +636,7 @@ mod tests {
     #[test]
     fn loop_length_and_mutes() {
         let mut seq = Sequencer::new();
-        seq.tracks[1].set_length(4);
+        seq.tracks[1].pat_mut().set_length(4);
         *drum(&mut seq, 1).step_mut(0, 0) = Step::new(100, 2);
         *drum(&mut seq, 1).step_mut(1, 0) = Step::new(100, 2);
         drum(&mut seq, 1).toggle_lane_mute(1);
@@ -505,7 +662,7 @@ mod tests {
     #[test]
     fn probability_thins_out_steps() {
         let mut seq = Sequencer::new();
-        seq.tracks[0].set_length(1);
+        seq.tracks[0].pat_mut().set_length(1);
         *drum(&mut seq, 0).step_mut(0, 0) = Step::new(100, 1);
         drum(&mut seq, 0).step_mut(0, 0).probability = 50;
         seq.start();
@@ -544,6 +701,55 @@ mod tests {
             s.remove(Pitch::new(4, d));
         }
         assert_eq!(s, MelodicStep::EMPTY);
+    }
+
+    #[test]
+    fn resolution_changes_step_length() {
+        let mut seq = Sequencer::new();
+        seq.tracks[0].pat_mut().resolution = Resolution::EighthTriplet;
+        for step in 0..3 {
+            *drum(&mut seq, 0).step_mut(0, step) = Step::new(100, 4);
+        }
+        seq.start();
+        let ev = run(&mut seq, 96);
+        assert_eq!(ons(&ev), vec![0, 32, 64], "three triplet eighths per quarter");
+        assert_eq!(ev[1], (32, 36, 0), "a full step length lasts one triplet eighth");
+        for r in Resolution::ALL {
+            assert!(r.ticks() % 4 == 0 && r.name().len() <= 5);
+        }
+    }
+
+    #[test]
+    fn pattern_changes_wait_for_the_bar_line() {
+        let mut seq = Sequencer::new();
+        *drum(&mut seq, 0).step_mut(0, 0) = Step::new(100, 1);
+        seq.cue(0, 1);
+        assert_eq!(seq.tracks[0].active(), 1, "while stopped the change is immediate");
+        *drum(&mut seq, 0).step_mut(1, 0) = Step::new(100, 1);
+        seq.cue(0, 0);
+        seq.start();
+        run(&mut seq, 100); // a good way into bar 1
+        seq.cue(0, 1);
+        assert_eq!((seq.tracks[0].active(), seq.tracks[0].cued()), (0, Some(1)));
+        let ev = run(&mut seq, TICKS_PER_BAR);
+        // Pattern 2 (note 37) starts exactly on the bar line at tick 384.
+        assert!(ev.contains(&(TICKS_PER_BAR - 100, 37, 100)), "{ev:?}");
+        assert_eq!((seq.tracks[0].active(), seq.tracks[0].cued()), (1, None));
+        // A change arriving just after a bar line still applies to that bar.
+        run(&mut seq, TICKS_PER_BAR - 100 + 5);
+        seq.cue_scene(0);
+        assert_eq!(seq.tracks[0].active(), 0);
+        assert_eq!(seq.position(0), Some(0));
+    }
+
+    #[test]
+    fn locate_moves_the_playhead() {
+        let mut seq = Sequencer::new();
+        *drum(&mut seq, 0).step_mut(0, 6) = Step::new(100, 1);
+        seq.start();
+        seq.locate(6);
+        assert_eq!(ons(&run(&mut seq, 2)), vec![0]);
+        assert_eq!(seq.position(0), Some(6));
     }
 
     #[test]

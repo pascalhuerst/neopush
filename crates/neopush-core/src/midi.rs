@@ -12,6 +12,8 @@ pub enum MidiMessage<'a> {
     PitchBend { channel: u8, value: u16 },
     /// Payload between (not including) `F0` and `F7`.
     SysEx(&'a [u8]),
+    /// Song Position Pointer in sixteenth notes since the start.
+    SongPosition(u16),
     /// Single byte realtime message (`F8`..`FF`).
     Realtime(u8),
 }
@@ -69,8 +71,9 @@ impl<const N: usize> MidiParser<N> {
                 }
                 _ => {
                     self.in_sysex = false;
-                    // System common messages (F1..F6) are ignored and cancel running status.
-                    self.status = if byte >= 0xF0 { 0 } else { byte };
+                    // Of the system common messages only Song Position (F2) is
+                    // decoded; the others are ignored and cancel running status.
+                    self.status = if byte >= 0xF0 && byte != 0xF2 { 0 } else { byte };
                     self.count = 0;
                 }
             }
@@ -98,8 +101,12 @@ impl<const N: usize> MidiParser<N> {
             return None;
         }
         self.count = 0;
-        let channel = self.status & 0x0F;
         let [d1, d2] = self.data;
+        if self.status == 0xF2 {
+            self.status = 0; // no running status for system common
+            return Some(MidiMessage::SongPosition((d1 as u16) | ((d2 as u16) << 7)));
+        }
+        let channel = self.status & 0x0F;
         Some(match self.status & 0xF0 {
             0x80 => MidiMessage::NoteOff { channel, note: d1, velocity: d2 },
             0x90 => MidiMessage::NoteOn { channel, note: d1, velocity: d2 },
@@ -152,6 +159,12 @@ mod tests {
     fn sysex_with_interleaved_realtime() {
         let got = collect(&[0xF0, 0x7E, 0xF8, 0x00, 0xF7]);
         assert_eq!(got, vec!["Realtime(248)", "SysEx([126, 0])"]);
+    }
+
+    #[test]
+    fn song_position() {
+        let got = collect(&[0xF2, 0x10, 0x01, 0x05, 0x05, 0x90, 1, 2]);
+        assert_eq!(got, vec!["SongPosition(144)", "NoteOn { channel: 0, note: 1, velocity: 2 }"]);
     }
 
     #[test]

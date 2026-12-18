@@ -73,6 +73,14 @@ Rules that keep this portable and testable:
 - On Linux the loop runs at ~2 kHz; jitter is bounded by that. On a
   microcontroller ticks should come from a hardware timer.
 
+### Memory
+
+All pattern memory is static: 8 tracks × 8 patterns × (16 sounds × 64 steps
+× 4 bytes) ≈ 260 kB. That is fine on Linux but more than the internal RAM of
+an STM32F427 (256 kB). For the embedded target either the constants in
+`seq.rs` shrink, the step encoding gets denser, or the pattern memory goes
+into external RAM (the Axoloti board has SDRAM). To be decided with the board.
+
 ### Embedded target (*proposal*, nothing built yet)
 
 - Pure Rust, bare metal, following the Embedded Rust Book layering: PAC →
@@ -106,6 +114,14 @@ Rules that keep this portable and testable:
    bottom line labels them. Left/Right also step through tracks.
 3. **Hold to modify, never menu-dive.** Hold a step and turn = edit that
    step. Hold Mute/Delete/Select and tap = apply to the tapped thing.
+5. **Encoders: touch, gear down, coarse first.** An encoder only counts
+   while a finger is on it (the touch sensor gates it, so a bumped or
+   drifting encoder changes nothing). Four raw ticks make one value step.
+   Without Shift a turn steps through the commonly used values of the
+   parameter (pattern length 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64;
+   chance 0, 10, 25, 33, 50 …); with Shift it steps through every single
+   value. Every new parameter gets a coarse table. Tempo and swing are
+   detented encoders and are not geared down (tempo: 1 BPM, Shift 0.1).
 4. **Immediate and reversible.** Every action is audible at once; generative
    actions must be undoable (Undo button) so exploring is safe.
 
@@ -157,6 +173,32 @@ All tracks
 | Hold step pad(s) + encoder 1–4 | Velocity / length / nudge / chance of the held steps; the display switches to these while holding |
 | Accent | Toggle: new steps get velocity 127 |
 | Scales | Opens the global scale: encoder 1 root, encoder 2 scale type |
+| Scene column (1/4 … 1/32t) | Step resolution of the active pattern of the selected track; the lit button shows it |
+| Session | Toggles the session view (below) |
+
+Session view
+
+| Control | Function |
+|---|---|
+| Pads | Column = track, row = pattern 1–8 (1 at the top). Tap = switch that track to that pattern. Green = active, white = waiting for the bar line, track colour = has notes, grey = empty |
+| Scene column | Scene 1–8: switch every track to that pattern number. Green = all tracks on it, yellow = waiting |
+| Duplicate + pad | Copy the track's active pattern into that slot |
+| Delete + pad | Clear that pattern |
+
+Each track has 8 patterns; each pattern has its own length and resolution.
+The active pattern is the one that plays and is edited. While playing, a
+switch happens on the next bar line (4/4), or immediately if the bar began
+less than a sixteenth ago; while stopped it is immediate.
+
+External control (MIDI into `neopush in`)
+
+| Message | Effect |
+|---|---|
+| Clock, Start, Continue, Stop | Followed when Clock is set to External |
+| Song Position | Moves the playhead (External clock only) |
+| Program Change 0–7 on the control channel (16) | Switch to scene 1–8, quantised as above |
+| CC 20–27 on the control channel | Mute (≥ 64) / unmute track 1–8 |
+| CC 0 (Bank Select) on the control channel | Stored; will select the project |
 
 A tap on an empty step creates a note, a tap on a note removes it. Holding a
 note and turning an encoder edits it and keeps it.
@@ -186,9 +228,10 @@ highest degree and are not shown on the grid.
 
 ### Next (*proposal*, in rough order)
 
-1. Scene column: step resolution per track (1/4 … 1/32t).
-2. Patterns per track, pattern chaining, projects and persistence.
-3. External control for live sets (see below).
+1. Projects and persistence (needs a storage trait in the HAL); Bank Select
+   loads the next project in the background and swaps it in at the bar line.
+2. A setup page: control channel, switch quantisation, track types.
+3. More external control: CCs for density, swing, transpose.
 4. Generative track type, T-1 inspired: encoders shape a pattern instead of
    placing notes — steps, pulses (euclidean), rotation, density, pitch
    range, contour, repeats, randomness with a lockable seed. The pad grid
@@ -215,6 +258,11 @@ checked):
   fixed time or e.g. 3/16 notes) so a sequencer can prepare the change for
   its pattern end.
 - It has USB (host or device), 4 TRS MIDI in/out, 2 CV in / 2 CV out (0–5 V).
+
+Status: items 1–3 below exist in a first form (clock slave, Song Position,
+Program Change = scene with bar quantisation, mute CCs). Not built yet: the
+blinking "armed" display, projects via Bank Select, the other CCs, and a
+selectable quantisation.
 
 So yes: Program Change is the right mechanism, it is what the Drop is built
 around. What neopush needs to be a good partner:

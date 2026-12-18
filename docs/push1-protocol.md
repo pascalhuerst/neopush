@@ -48,7 +48,7 @@ checked what exactly happens when it is pressed without Live.
 | 3 | Tap Tempo | 9 | Metronome |
 | 20–27 | Upper display row (L→R) | 102–109 | Lower display row (L→R) |
 | 28 | Master | 29 | Stop |
-| 36–43 | Scene / time division column; 43 = top (1/4), 36 = bottom (1/32t) | | |
+| 36–43 | Scene / time division column; 43 = "1/32t", 36 = "1/4" (**verified**; 1/32t assumed to be the top button) | | |
 | 44 / 45 / 46 / 47 | Left / Right / Up / Down | 48 / 49 | Select / Shift |
 | 50 / 51 | Note / Session | 52 / 53 | Add Effect / Add Track |
 | 54 / 55 | Octave Down / Up | 56 / 57 | Repeat / Accent |

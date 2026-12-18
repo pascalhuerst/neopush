@@ -37,7 +37,7 @@ fn main() -> Result {
     let (mut synth_in, mut synth_out) = neopush_hal_linux::open_virtual(&cli.name)?;
     eprintln!("Push:        {}", push_out.port_name);
     eprintln!("notes/clock: \"{}\" (connect your synths here)", synth_out.port_name);
-    eprintln!("clock in:    \"{}\"", synth_in.port_name);
+    eprintln!("control in:  \"{}\" (clock, start/stop, song position; on channel 16: program change = scene, CC 20-27 = track mutes)", synth_in.port_name);
     eprintln!("Ctrl-C to quit");
 
     let running = Arc::new(AtomicBool::new(true));
@@ -46,8 +46,10 @@ fn main() -> Result {
 
     let mut push = Push::new(push_out);
     push.clear_all()?;
-    let mut app = App::new();
+    // The app holds all pattern memory (a few hundred kB); keep it off the stack.
+    let mut app = Box::new(App::new());
     let mut parser = MidiParser::<256>::new();
+    let mut synth_parser = MidiParser::<64>::new();
     let mut buf = [0u8; 256];
     let start = Instant::now();
 
@@ -64,9 +66,13 @@ fn main() -> Result {
         result?;
 
         let n = synth_in.read(&mut buf)?;
-        for &byte in buf[..n].iter().filter(|&&b| b >= 0xF8) {
-            app.on_realtime(byte, now_us, &mut synth_out)?;
-        }
+        let mut result = Ok(());
+        synth_parser.parse(&buf[..n], |msg| {
+            if result.is_ok() {
+                result = app.on_midi_in(&msg, now_us, &mut synth_out);
+            }
+        });
+        result?;
 
         app.poll(now_us, &mut synth_out)?;
         if app.take_dirty() {
