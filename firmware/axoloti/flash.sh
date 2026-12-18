@@ -63,12 +63,12 @@ update)
 install)
     echo "== first-time installation through the ROM bootloader"
     (cd ../axoloti-boot && cargo build --release)
-    "$objcopy" -O binary ../axoloti-boot/target/thumbv7em-none-eabihf/release/neopush-axoloti-boot target/boot.bin
+    "$objcopy" -O binary ../axoloti-boot/target/thumbv7em-none-eabihf/release/bootloader target/bootloader.bin
     head -c "$STATE_SIZE" /dev/zero | tr '\000' '\377' > target/blank-state.bin
     dfu-util -d "$ROM_ID" -a 0 -s "$APP_ADDR" -D "target/$bin.bin"
     dfu-util -d "$ROM_ID" -a 0 -s "$STATE_ADDR" -D target/blank-state.bin
     # Last, and with "leave": start the bootloader, which starts the firmware.
-    dfu-util -d "$ROM_ID" -a 0 -s "$BOOT_ADDR:leave" -D target/boot.bin
+    dfu-util -d "$ROM_ID" -a 0 -s "$BOOT_ADDR:leave" -D target/bootloader.bin
     ;;
 *)
     echo "unknown mode: $mode" >&2; exit 1 ;;

@@ -74,14 +74,17 @@ apps/neopush             Linux main loop (ALSA, files)
 tools/pushtest           hardware exploration and test tool
 crates/neopush-hal-linux Linux implementation of the hardware traits
 crates/neopush-core      everything else: no_std, no allocation, no unsafe
+firmware/axoloti         standalone hardware: firmware for the Axoloti Core board
+firmware/axoloti-boot    its bootloader (updates over USB with automatic rollback)
 ```
 
 All behaviour — the Push protocol, the sequencer engine, the generator, the
 user interface — lives in `neopush-core`, which never reads a clock or touches
 a device itself. The platform passes time and MIDI in and out through a few
 traits. That keeps the core testable with simulated time and lets the same
-code run on a microcontroller later; the plan there is pure Rust on bare
-metal.
+code run on a microcontroller: the first standalone target is the Axoloti
+Core (STM32F427), in pure Rust on bare metal with Embassy. The Push already
+runs on its USB host port; the sequencer itself is not on the board yet.
 
 ```sh
 cargo test
@@ -92,6 +95,7 @@ cargo clippy --all-targets
 
 - [docs/DESIGN.md](docs/DESIGN.md) — goals, architecture rules, UI concept, all controls
 - [docs/PLAN.md](docs/PLAN.md) — roadmap and the hardware verification checklists
+- [docs/AXOLOTI.md](docs/AXOLOTI.md) — the Axoloti Core as standalone host: board facts, firmware, updates
 - [docs/push1-protocol.md](docs/push1-protocol.md) — what is known about the Push 1 MIDI protocol, and how sure
 - [docs/push1-workflow.md](docs/push1-workflow.md) — digest of the original Push 1 workflow
 
@@ -100,7 +104,7 @@ cargo clippy --all-targets
 - Finish verifying everything on the real controller
 - Richer melody generation: phrasing, motifs, velocity and rhythm shaping
 - More external control, undo
-- Standalone hardware: USB host, DIN MIDI, CV/gate outputs
+- Standalone hardware: the sequencer on the Axoloti Core (USB host and DIN MIDI work), then projects on SD card and CV/gate outputs
 
 ## Acknowledgements
 

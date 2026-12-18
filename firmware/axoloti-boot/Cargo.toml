@@ -10,6 +10,10 @@ publish = false
 
 [workspace]
 
+[[bin]]
+name = "bootloader"
+path = "src/main.rs"
+
 [dependencies]
 cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single-core"] }
 cortex-m-rt = "0.7"

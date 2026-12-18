@@ -1,4 +1,4 @@
-//! Stage 1 bring-up: proves clock, LEDs, button, log console and DIN MIDI.
+//! Board test: proves clock, LEDs, button, log console and DIN MIDI.
 //!
 //! Expected on the board:
 //! - green LED blinks once per second (so the 168 MHz clock tree is right),
@@ -88,7 +88,7 @@ async fn main(spawner: Spawner) {
             0 => {
                 green.set_high();
                 let _ = midi_out.send(&[0x90, 60, 100]);
-                log::info!("neopush bring-up, second {}", n / 100);
+                log::info!("neopush board-test, second {}", n / 100);
             }
             50 => {
                 green.set_low();

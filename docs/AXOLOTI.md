@@ -1,6 +1,6 @@
 # neopush on the Axoloti Core
 
-Branch `axoloti-host`. Goal: the Axoloti Core board as the standalone host
+Goal: the Axoloti Core board as the standalone host
 for the Push 1, running the same `neopush-core` as the Linux app, in pure
 Rust without ChibiOS or any C code.
 
@@ -59,35 +59,41 @@ PG15, SDNWE PC0, SDNE0 PC2, SDCKE0 PC3.
 5. **De-risk first.** The one thing that could sink this plan is the USB host
    stack with the Push, so that is stage 2, before any sequencer work.
 
-### The main risk: USB host
+### The main risk: USB host (retired)
 
-Embassy's host support is new. What was checked in the source:
+Embassy's host support is new, and this was the go/no-go question. Answer:
+**go**. The Push 1 enumerates on the Axoloti's host port, and the unchanged
+core Push driver runs over it in both directions (verified by the owner,
+Dec 2026: up to 3 kB/s out in 133 transfers, nothing queued or refused).
 
-- `embassy-usb` has a host stack and a MIDI 1.0 host class (`MidiHost`).
-- `embassy-usb-synopsys-otg` has the host driver for the OTG core in the F4.
-- The STM32 glue (`HostDriver::new_fs_host`) exists **only on Embassy's git
-  main**, not in a crates.io release. Hence the pinned git revision, and
-  Rust 1.100 (pinned in `firmware/axoloti/rust-toolchain.toml`).
-- Embassy's own example is a CDC device on OTG_FS of an F429. OTG_HS with the
-  internal PHY (our port) has explicit handling in the driver, but nobody is
-  known to have run MIDI on it. **Unverified until the Push lights up.**
+What it took, for the record:
 
-Fallbacks if it does not work, in order: debug the driver with the log
-console (it is ~1900 lines of Rust); use the micro USB port in host mode
-with an OTG adapter and external power; write a minimal host for the one
-device class we need.
+- The STM32 host glue (`HostDriver::new_fs_host`) exists only on Embassy's
+  git main, hence the pinned revision and Rust 1.100.
+- Embassy's MIDI host class ends every OUT transfer that is a multiple of
+  the packet size with a zero length packet. The Push stops accepting data
+  after two of those. `pushusb.rs` keeps transfers at 60 bytes.
+- One byte of MIDI can become one USB MIDI packet (end of SysEx, realtime),
+  so the transfer buffer is filled packet by packet, not sized by bytes.
+- The driver retries NAKed bulk IN in a busy loop, so the executor never
+  sleeps while a device is attached. Harmless for now; worth revisiting
+  for power and for timing measurements (stage 6).
+
+Still unverified: hot-plug (unplug and replug the Push), behaviour under a
+flood of pad pressure data, and powering the Push from the host port when
+the board runs from a DC supply.
 
 ### Stages
 
 | # | Stage | Binary | Status |
 |---|---|---|---|
-| 1 | Clock, LEDs, button, log console, DIN MIDI | `bringup` | verified |
-| 2 | Push on the USB host port, core Push driver over it | `push_spike` | display verified; output queue overflows under investigation |
+| 1 | Clock, LEDs, button, log console, DIN MIDI | `board-test` | verified |
+| 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
 | 3 | SDRAM up, memory test, the sequencer state placed in it | | open |
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | | open |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
-| side | Bootloader with swap + rollback, updates over USB without the button | `axoloti-boot` + `update.rs` | built |
+| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install and boot verified; update and rollback to be confirmed |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
 Stage 3 note: `App` is about 260 kB and does not fit in internal RAM, but
@@ -104,8 +110,8 @@ computer sees "neopush" like on Linux) is an open product question.
 
 ```
 cd firmware/axoloti
-./flash.sh push_spike build   # build only -> target/push_spike.bin
-./flash.sh push_spike         # build and load (update or install, see below)
+./flash.sh push-test build   # build only -> target/push-test.bin
+./flash.sh push-test         # build and load (update or install, see below)
 cargo clippy --release        # lint (there is no test harness on the target)
 ```
 
@@ -172,23 +178,23 @@ while neopush is on it.
 
 ## Hardware checklist
 
-Stage 1, `./flash.sh bringup` (owner: "bringup works", not itemised):
+Stage 1, `./flash.sh board-test` (owner: "bringup works", not itemised):
 
 - [x] Board enters DFU mode with S1 held (`0483:df11`).
 - [x] Flashing succeeds and the firmware starts by itself.
 - [x] Green LED blinks exactly once per second (clock tree is right; a wrong
       crystal setting shows as a wrong tempo or no start at all).
 - [x] Red LED is on while S2 is held.
-- [x] `/dev/ttyACM*` appears and prints `neopush bring-up, second N`.
+- [x] `/dev/ttyACM*` appears and prints `neopush board-test, second N`.
 - [x] A synth on DIN MIDI out plays middle C, half a second on, half off.
 - [x] Notes played into DIN MIDI in show up in the console.
 
-Stage 2, `./flash.sh push_spike` (Push in the big USB socket, console open):
+Stage 2, `./flash.sh push-test` (Push in the big USB socket, console open):
 
-- [ ] Push powers up from the host port (if not: PD7 polarity is wrong, or
+- [x] Push powers up from the host port (if not: PD7 polarity is wrong, or
       the port cannot supply enough current; use the Push's power supply).
-- [ ] Console prints `enumerated 09e8:0015 ... (Push 1)` and the port counts.
-- [ ] Console prints one `push usb/s:` line per second; `refused` stays 0.
+- [x] Console prints `enumerated 09e8:0015 ... (Push 1)` and the port counts.
+- [x] Console prints one `push usb/s:` line per second; `refused` stays 0.
 - [x] Push display shows `neopush on Axoloti` (so enumeration, bulk OUT and SysEx work).
 - [ ] Green LED on.
 - [ ] Pads light green while held and play on DIN MIDI out.
@@ -196,13 +202,14 @@ Stage 2, `./flash.sh push_spike` (Push in the big USB socket, console open):
 - [ ] Unplug and replug the Push: it comes back by itself.
 - [ ] No stuck or lost LED updates when mashing many pads (USB throughput).
 
-Updates (after one `./flash.sh push_spike` in ROM mode):
+Updates (after one `./flash.sh push-test` in ROM mode):
 
-- [ ] Install in ROM mode works; firmware starts; console prints
-      `update: new firmware confirmed as good` (first boot) after 5 s.
-- [ ] `./flash.sh bringup` without touching the board: download, both LEDs
+- [x] Install in ROM mode works; firmware starts through the bootloader;
+      console prints `update: running confirmed firmware` (or `new firmware
+      confirmed as good` right after a swap).
+- [ ] `./flash.sh board-test` without touching the board: download, both LEDs
       on for a while, then the green LED blinks once per second.
-- [ ] `./flash.sh push_spike` the same way brings the spike back.
+- [ ] `./flash.sh push-test` the same way brings the spike back.
 - [ ] Fallback: update, then pull the USB cable while both LEDs are on or
       within 5 s after they go off; after replugging, the *previous* firmware
       runs (possibly after another swap).

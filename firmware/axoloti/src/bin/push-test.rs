@@ -1,4 +1,4 @@
-//! Stage 2, the go / no-go test: the Push 1 on the Axoloti's USB host port,
+//! Push test: the Push 1 on the Axoloti's USB host port,
 //! driven by the unchanged `neopush-core` Push driver. No sequencer yet.
 //!
 //! Expected with a Push plugged into the big USB socket:
@@ -181,7 +181,7 @@ async fn main(spawner: Spawner) {
 
     // Give the laptop a moment to open the console before the interesting part.
     Timer::after(Duration::from_secs(3)).await;
-    log::info!("neopush push_spike: powering the host port");
+    log::info!("neopush push-test: powering the host port");
 
     // The host port's power switch is active low.
     let _vbus = Output::new(p.PD7, Level::Low, Speed::Low);

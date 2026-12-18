@@ -160,7 +160,7 @@ Next steps
 - [ ] More CCs for the Drop (density, swing, transpose, generator parameters)
 - [ ] Undo
 
-## Milestone 3 — embedded target (branch `axoloti-host`)
+## Milestone 3 — embedded target
 
 Platform: Axoloti Core, pure Rust on Embassy. Strategy, pin map and the
 hardware checklist per stage are in `docs/AXOLOTI.md`.
@@ -168,8 +168,10 @@ hardware checklist per stage are in `docs/AXOLOTI.md`.
 - [x] Study the board (clock, USB host, DIN MIDI, SDRAM, SD card)
 - [x] Framework chosen: Embassy at a pinned git revision, flashing via ROM DFU
 - [x] Firmware crate `firmware/axoloti` with board support and HAL bridges (builds)
-- [x] Stage 1 `bringup` confirmed on the board (LEDs, console, DIN MIDI)
-- [ ] Stage 2 `push_spike` confirmed: Push on the USB host port (go/no-go)
+- [x] Stage 1 `board-test` confirmed on the board (LEDs, console, DIN MIDI)
+- [x] Stage 2 `push-test` confirmed: Push on the USB host port (go/no-go: go)
+- [x] Bootloader with swap + rollback, install verified
+- [ ] Update without the button and rollback confirmed on the board
 - [ ] Stage 3: SDRAM, sequencer state placed in it
 - [ ] Stage 4: firmware binary running `neopush-core::app` unchanged
 - [ ] Stage 5: projects on the SD card

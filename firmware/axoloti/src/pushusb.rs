@@ -25,9 +25,10 @@ const MAX_PACKET: usize = 64;
 ///
 /// A transfer that exactly fills its last packet makes Embassy's MIDI class
 /// append a zero length packet. USB MIDI is a stream and needs no such
-/// terminator (Linux never sends one). Suspected, not yet proven, to be why
-/// the Push 1 stopped accepting data after two full transfers; staying
-/// below the packet size avoids the empty packet either way.
+/// terminator (Linux never sends one), and the Push 1 does not cope: with 64
+/// byte transfers it refused all further data after the second one. Since
+/// transfers stay below the packet size, output runs without a hiccup
+/// (verified on hardware).
 const MAX_OUT: usize = MAX_PACKET - PACKET_LEN;
 
 /// Traffic counters for the console, since there is no other way to look
