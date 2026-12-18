@@ -71,22 +71,29 @@ impl Display {
         }
     }
 
+    /// Writes `text` into `len` columns starting at `col`, padded with
+    /// spaces and truncated. Only marks the line dirty if something changed.
+    pub fn write_padded(&mut self, line: usize, col: usize, len: usize, text: &str) {
+        let mut chars = text.chars();
+        for i in 0..len {
+            let c = match chars.next() {
+                Some(ch) if ch.is_ascii() => ch as u8,
+                Some(_) => b'?',
+                None => b' ',
+            };
+            self.write_bytes(line, col + i, &[c]);
+        }
+    }
+
     /// Replaces a whole line, padding with spaces.
     pub fn set_line(&mut self, line: usize, text: &str) {
-        self.fill(line, 0, LINE_LEN, b' ');
-        self.write(line, 0, text);
+        self.write_padded(line, 0, LINE_LEN, text);
     }
 
     /// Writes text into one of the eight cells, padded/truncated to 8 characters.
     pub fn set_cell(&mut self, line: usize, cell: usize, text: &str) {
-        if cell >= CELLS {
-            return;
-        }
-        let start = CELL_START[cell];
-        self.fill(line, start, CELL_LEN, b' ');
-        for (i, ch) in text.chars().take(CELL_LEN).enumerate() {
-            let c = if ch.is_ascii() { ch as u8 } else { b'?' };
-            self.write_bytes(line, start + i, &[c]);
+        if cell < CELLS {
+            self.write_padded(line, CELL_START[cell], CELL_LEN, text);
         }
     }
 
@@ -128,7 +135,9 @@ mod tests {
         assert_eq!(&d.line(1)[66..], b"ab");
         d.mark_clean(1);
         d.write(1, 66, "ab");
-        assert!(!d.is_dirty(1), "unchanged text must not mark dirty");
+        d.set_line(0, "");
+        d.set_cell(1, 0, "");
+        assert!(!d.is_dirty(1) && !d.is_dirty(0), "unchanged text must not mark dirty");
     }
 
     #[test]

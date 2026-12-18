@@ -1,0 +1,87 @@
+//! neopush on Linux: connects the platform independent `App` to the Push
+//! (ALSA) and to a virtual MIDI port pair carrying notes and clock.
+//!
+//! All behaviour lives in `neopush-core`; this file is only the main loop a
+//! microcontroller build would replace.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use neopush_core::app::App;
+use neopush_core::hal::{MidiIn, MidiOut};
+use neopush_core::midi::MidiParser;
+use neopush_core::push::{Push, PushEvent};
+use neopush_hal_linux::PUSH_PORT_PATTERN;
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Parser)]
+#[command(about = "Standalone step sequencer on an Ableton Push 1")]
+struct Cli {
+    /// Substring to find the Push among the MIDI port names.
+    #[arg(long, default_value = PUSH_PORT_PATTERN)]
+    device: String,
+    /// Index of the Push port to use: 0 = Live port, 1 = User port.
+    #[arg(long, default_value_t = 1)]
+    port: usize,
+    /// Name of the virtual MIDI ports for the instruments ("<name> out" / "<name> in").
+    #[arg(long, default_value = "neopush")]
+    name: String,
+}
+
+fn main() -> Result {
+    let cli = Cli::parse();
+    let (mut push_in, push_out) = neopush_hal_linux::open(&cli.device, cli.port)?;
+    let (mut synth_in, mut synth_out) = neopush_hal_linux::open_virtual(&cli.name)?;
+    eprintln!("Push:        {}", push_out.port_name);
+    eprintln!("notes/clock: \"{}\" (connect your synths here)", synth_out.port_name);
+    eprintln!("clock in:    \"{}\"", synth_in.port_name);
+    eprintln!("Ctrl-C to quit");
+
+    let running = Arc::new(AtomicBool::new(true));
+    let flag = running.clone();
+    ctrlc::set_handler(move || flag.store(false, Ordering::SeqCst))?;
+
+    let mut push = Push::new(push_out);
+    push.clear_all()?;
+    let mut app = App::new();
+    let mut parser = MidiParser::<256>::new();
+    let mut buf = [0u8; 256];
+    let start = Instant::now();
+
+    while running.load(Ordering::SeqCst) {
+        let now_us = start.elapsed().as_micros() as u64;
+
+        let n = push_in.read(&mut buf)?;
+        let mut result = Ok(());
+        parser.parse(&buf[..n], |msg| {
+            if let (Some(event), true) = (PushEvent::from_midi(&msg), result.is_ok()) {
+                result = app.on_push_event(event, &mut synth_out);
+            }
+        });
+        result?;
+
+        let n = synth_in.read(&mut buf)?;
+        for &byte in buf[..n].iter().filter(|&&b| b >= 0xF8) {
+            app.on_realtime(byte, now_us, &mut synth_out)?;
+        }
+
+        app.poll(now_us, &mut synth_out)?;
+        if app.take_dirty() {
+            app.render(&mut push)?;
+        }
+        std::thread::sleep(Duration::from_micros(500));
+    }
+
+    // Leave nothing hanging: stop the transport, silence all channels, blank the Push.
+    if app.seq.is_playing() {
+        app.on_push_event(PushEvent::ButtonPressed(neopush_core::push::Button::Play), &mut synth_out)?;
+    }
+    for channel in 0..16u8 {
+        synth_out.send(&[0xB0 | channel, 123, 0])?;
+    }
+    push.clear_all()?;
+    Ok(())
+}

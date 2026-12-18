@@ -21,7 +21,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[command(about = "Hardware exploration and test tool for the Ableton Push 1")]
 struct Cli {
     /// Which of the two Push MIDI ports to use.
-    #[arg(long, value_enum, default_value_t = PortSel::Live, global = true)]
+    #[arg(long, value_enum, default_value_t = PortSel::User, global = true)]
     port: PortSel,
     /// Substring to find the device among the MIDI port names.
     #[arg(long, default_value = PUSH_PORT_PATTERN, global = true)]

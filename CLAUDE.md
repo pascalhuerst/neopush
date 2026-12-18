@@ -32,7 +32,10 @@ CV/trigger outputs. No computer, no Ableton Live.
   MIDI parser (`midi`), Push 1 protocol and driver (`push`). Business logic
   will live here too (or in sibling no_std crates).
 - `crates/neopush-hal-linux` — HAL implementation on ALSA via `midir`.
+- `apps/neopush` — the sequencer on Linux: main loop only, all behaviour is
+  in `neopush-core::app`. Creates virtual MIDI ports `neopush out` / `neopush in`.
 - `tools/pushtest` — hardware exploration / test CLI.
+- `docs/DESIGN.md` — owner's direction, architecture rules, UI concept.
 - `docs/PLAN.md` — roadmap and the hardware verification checklist. Keep it
   current: tick items when the owner confirms them.
 - `docs/push1-protocol.md` — protocol reference with verification status.
@@ -41,6 +44,13 @@ CV/trigger outputs. No computer, no Ableton Live.
 ## Rules
 
 - `neopush-core` must stay `no_std` and allocation free; `std` only in tests.
+- The Push is used on its **User port** (ALSA port index 1); that is the
+  default in both binaries.
+- The core never reads time or does I/O itself; see the architecture rules
+  in `docs/DESIGN.md`.
+- Running `pushtest` or `neopush` takes over the owner's Push if it is
+  plugged in. Only start them deliberately, and stop them with SIGINT so the
+  device is cleared.
 - Never flood the Push: LED/display writes go through the shadowing `Push`
   driver so only changes are sent.
 - Checks: `cargo test`, `cargo clippy --all-targets` (keep it warning free).
@@ -51,6 +61,7 @@ CV/trigger outputs. No computer, no Ableton Live.
 - hardpush (Teensy + USB host, Arduino): https://github.com/Carlborg/hardpush
 - Axoloti Push objects by rbrt (C snippets inside `.axo` XML):
   `/home/paso/development/axoloti-contrib/objects/rbrt/push`
-- Axoloti firmware source: location not known yet (the path given for it was
-  the same as the objects path above) — ask the owner when the Axoloti HAL
-  becomes relevant.
+- Axoloti firmware (ChibiOS, STM32F427; pin/peripheral reference only):
+  `/home/paso/development/axoloti/firmware`
+- Embedded Rust Book (practices to follow): https://docs.rust-embedded.org/book/
+- Torso T-1 (reference for generative sequencing): https://docs.torsoelectronics.com/t1/introduction/

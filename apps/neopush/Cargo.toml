@@ -1,0 +1,12 @@
+[package]
+name = "neopush"
+description = "The neopush sequencer, Linux build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neopush-core.workspace = true
+neopush-hal-linux.workspace = true
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"

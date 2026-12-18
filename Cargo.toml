@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/neopush-core", "crates/neopush-hal-linux", "tools/pushtest"]
+members = ["crates/neopush-core", "crates/neopush-hal-linux", "tools/pushtest", "apps/neopush"]
 
 [workspace.package]
 version = "0.1.0"

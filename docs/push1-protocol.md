@@ -16,8 +16,11 @@ Status column: `2src` = two independent sources agree, `1src` = one source,
 |---|---|---|
 | VID:PID | `09E8:0015` (Akai) | recall |
 | Class | USB MIDI, class compliant, two ports | recall |
-| Port 1 "Live" / port 2 "User" | ALSA: `Ableton Push MIDI 1` / `MIDI 2` | recall |
+| Port 1 "Live" / port 2 "User" | ALSA: `Ableton Push Live Port` / `Ableton Push User Port` | **verified** (seen on the owner's machine) |
 | Channel | everything on MIDI channel 1 | 2src |
+
+**Verified by the owner:** the tools work on the User port without sending any
+mode SysEx; the Live port did not work out of the box.
 
 hardpush works on the default port after sending the mode SysEx with value 0.
 The axoloti objects send to host port index 2 (unclear whether 0- or 1-based).

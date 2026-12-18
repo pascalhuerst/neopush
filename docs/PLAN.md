@@ -39,12 +39,12 @@ been run against a real Push yet**. Each line is a test for the owner; tick it
 when the observed behaviour matches, otherwise note what happened.
 
 Run with `cargo run -p pushtest -- <command>`. If a command reports nothing or
-the Push does not react, retry with `--port user`.
+the Push does not react, retry with `--port live` (the default is the User port).
 
 Connection
-- [ ] `list` shows two "Ableton Push" ports
+- [x] `list` shows two "Ableton Push" ports (ALSA: "Live Port" and "User Port")
 - [ ] `identify` prints an identity reply (note the firmware bytes)
-- [ ] Which port works without any mode switch: live / user / both?
+- [x] Which port works without any mode switch: the **User** port (now the default); Live port did not
 - [ ] What pressing the **User** button does to the connection
 
 Input (`monitor`, or `explore` for feedback on the device)
@@ -77,29 +77,43 @@ Still to build in this milestone (after the first hardware round, because they d
 - [ ] Start-up sequence (mode, aftertouch, strip mode, clear) as one `Push::init`
 - [ ] Hot-plug: detect disconnect / reconnect and re-initialise
 
-## Milestone 2 — product design
+## Milestone 2 — sequencer foundation (in progress)
 
-Once milestone 1 is ticked off: decide the feature set and UI of the
-sequencer. Topics to settle then:
+Design and decisions live in `docs/DESIGN.md`.
 
-- Track model: how many tracks, drum vs. melodic, per-track output (MIDI channel / CV+gate / trigger)
-- Pattern model: steps, resolution, length/pages, per-step velocity, length, nudge, probability, parameter locks
-- Clock: internal tempo + swing, MIDI clock in/out, analog clock/reset
-- UI mapping: which Push workflows to keep (see `push1-workflow.md`), what the display shows per mode
-- Persistence: pattern/project storage (needs a HAL storage trait)
-- Engine design: tick-driven, deterministic, testable without hardware (simulated time)
-- A second HAL-level test tool or simulator for outputs (virtual MIDI port on Linux)
+- [x] Owner's direction recorded (8 tracks, MIDI first, clock master + slave, generative goal, pure Rust embedded)
+- [x] Clock: internal tempo and external MIDI clock, 96 PPQN, simulated-time tests
+- [x] Engine: 8 drum tracks × 16 sounds × 128 steps, swing, mutes, per-track output
+- [x] Platform independent `App` (UI logic + rendering) with tests
+- [x] Linux: virtual MIDI ports (`neopush out` / `neopush in`), `neopush` binary
 
-## Milestone 3+ — outline
+To verify on hardware (`cargo run -p neopush`, then connect `neopush out` to a synth, e.g. with `aconnect` or a patchbay):
+- [ ] UI appears: step grid, 16 sound pads, track buttons coloured, display labels
+- [ ] Tapping steps sets/clears them; Play runs the playhead; notes arrive on the virtual port
+- [ ] Track select (lower buttons, Left/Right) and track mute (upper buttons)
+- [ ] Tempo / swing encoders, encoders 1-3 (length, channel, clock source) with display feedback
+- [ ] Mute + pad, Delete + pad, Accent, page pads, Shift + page pad
+- [ ] Are the grey shades (empty step / beat marker) distinguishable and not too bright?
+- [ ] Clock master: an external device follows tempo and start/stop
+- [ ] Clock slave: set Clock to External, send clock + start to `neopush in`
+- [ ] Any LED lag or stuck LEDs while playing at high tempo?
 
-3. Sequencer engine in `neopush-core` with simulated-time tests; MIDI out via a second ALSA port
-4. Push UI for the sequencer (drum steps first, then melodic), `neopush` binary on Linux
-5. Persistence, pattern chaining, parameter locks
-6. Target hardware: choose platform, write its HAL (USB host MIDI, DIN MIDI, CV/gate), port
+Next steps
+- [ ] Per-step editing: hold step + encoders (velocity, length, nudge, probability)
+- [ ] Step resolution via the scene column
+- [ ] Melodic track type with scales
+- [ ] Patterns and chaining
+- [ ] Generative track type (see DESIGN.md)
+- [ ] Persistence, undo
+
+## Milestone 3 — embedded target
+
+- [ ] Spike: pure-Rust USB host MIDI with the Push on an STM32 (go/no-go for the Axoloti board)
+- [ ] Choose platform and framework (proposal: Embassy), board support crate
+- [ ] HAL implementation: USB host MIDI, DIN MIDI, timer tick, later CV/gate
+- [ ] Firmware binary reusing `neopush-core` unchanged
 
 ## Open questions for the owner
 
-1. Outputs: how many CV/gate pairs and trigger outs do you have in mind, and is DIN MIDI the primary output?
-2. Clock: should neopush be clock master only, or also follow external MIDI/analog clock?
-3. Where is the Axoloti firmware source? (The path given was the same as the push objects path.)
-4. Scope of "simplified": drums + melodic step sequencing with patterns, or also real-time note play / recording?
+See "Open design questions" in `docs/DESIGN.md`. Also still open from milestone 1:
+the hardware checklist above has only been confirmed as "works with the User port".

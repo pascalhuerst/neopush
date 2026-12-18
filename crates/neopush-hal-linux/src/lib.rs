@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+use midir::os::unix::{VirtualInput, VirtualOutput};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use neopush_core::hal::{MidiIn, MidiOut};
 
@@ -128,4 +129,48 @@ pub fn open(pattern: &str, index: usize) -> Result<(LinuxMidiIn, LinuxMidiOut), 
         LinuxMidiIn { _conn: in_conn, rx, pending: VecDeque::new(), port_name: in_name },
         LinuxMidiOut { conn: out_conn, port_name: out_name },
     ))
+}
+
+/// Creates a virtual MIDI port pair other applications (a DAW, a soft synth,
+/// `aconnect` to a hardware interface) can connect to. The output carries the
+/// sequencer's notes and clock, the input is used for external clock sync.
+/// Both show up under the client name `neopush`.
+pub fn open_virtual(port_name: &str) -> Result<(LinuxMidiIn, LinuxMidiOut), Error> {
+    let mut input = MidiInput::new("neopush").map_err(err)?;
+    input.ignore(Ignore::None); // we want clock and start/stop
+    let output = MidiOutput::new("neopush").map_err(err)?;
+    let (tx, rx) = channel();
+    let in_name = format!("{port_name} in");
+    let out_name = format!("{port_name} out");
+    let in_conn = input
+        .create_virtual(&in_name, move |_ts, msg, _| drop(tx.send(msg.to_vec())), ())
+        .map_err(err)?;
+    let out_conn = output.create_virtual(&out_name).map_err(err)?;
+    Ok((
+        LinuxMidiIn { _conn: in_conn, rx, pending: VecDeque::new(), port_name: in_name },
+        LinuxMidiOut { conn: out_conn, port_name: out_name },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_ports_are_visible_and_loop_back() {
+        let Ok((_a_in, mut a_out)) = open_virtual("hal-test") else {
+            eprintln!("no ALSA sequencer available, skipping");
+            return;
+        };
+        let ports = list_ports().unwrap();
+        // Our output is something others read from, so it lists as an input.
+        assert!(ports.inputs.iter().any(|p| p.contains("hal-test out")), "{ports:?}");
+        assert!(ports.outputs.iter().any(|p| p.contains("hal-test in")), "{ports:?}");
+
+        // Connect a second client to the virtual output and receive a note.
+        let (mut b_in, _b_out) = open("hal-test out", 0).or_else(|_| open("hal-test", 0)).unwrap();
+        a_out.send(&[0x90, 36, 100]).unwrap();
+        let got = b_in.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert_eq!(got, Some(vec![0x90, 36, 100]));
+    }
 }
