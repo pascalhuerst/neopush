@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1276 516" width="1276" height="516" role="img" aria-label="neopush - standalone sequencer on a Push 1">
+  <defs>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1276" height="516" rx="56" fill="#16171b"/>
+    <rect x="40" y="432" width="44" height="44" rx="8" fill="#f5a623" filter="url(#glow)"/>
+    <rect x="96" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="208" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="432" width="44" height="44" rx="8" fill="#f5a623" filter="url(#glow)"/>
+    <rect x="320" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="432" y="432" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="40" y="376" width="44" height="44" rx="8" fill="#3a3d47"/>
+    <rect x="96" y="376" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="376" width="44" height="44" rx="8" fill="#f5a623" filter="url(#glow)"/>
+    <rect x="208" y="376" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="376" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="376" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="376" width="44" height="44" rx="8" fill="#f5a623" filter="url(#glow)"/>
+    <rect x="432" y="376" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="40" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="96" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="152" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="208" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="264" y="320" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="376" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="432" y="320" width="44" height="44" rx="8" fill="#1f9fb5"/>
+    <rect x="40" y="264" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="96" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="208" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="264" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="432" y="264" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="40" y="208" width="44" height="44" rx="8" fill="#3a3d47"/>
+    <rect x="96" y="208" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="152" y="208" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="208" y="208" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="208" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="208" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="208" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="432" y="208" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="40" y="152" width="44" height="44" rx="8" fill="#3a3d47"/>
+    <rect x="96" y="152" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="152" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="208" y="152" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="264" y="152" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="152" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="152" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="432" y="152" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="40" y="96" width="44" height="44" rx="8" fill="#3a3d47"/>
+    <rect x="96" y="96" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="96" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="208" y="96" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="96" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="96" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="376" y="96" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="432" y="96" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="40" y="40" width="44" height="44" rx="8" fill="#3a3d47"/>
+    <rect x="96" y="40" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="152" y="40" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="208" y="40" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="264" y="40" width="44" height="44" rx="8" fill="#3ddc84" opacity="0.9"/>
+    <rect x="320" y="40" width="44" height="44" rx="8" fill="#e83fd0" filter="url(#glow)"/>
+    <rect x="376" y="40" width="44" height="44" rx="8" fill="#2a2c33"/>
+    <rect x="432" y="40" width="44" height="44" rx="8" fill="#2a2c33"/>
+  <text x="536" y="268.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="150" font-weight="700" fill="#f2f2f2" letter-spacing="-4">neo<tspan fill="#e83fd0">push</tspan></text>
+  <text x="542" y="338.0" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="34" fill="#9aa0ad">a Push 1 turned standalone sequencer, in Rust</text>
+</svg>
