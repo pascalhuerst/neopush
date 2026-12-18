@@ -602,6 +602,7 @@ dependencies = [
  "log",
  "neopush-core",
  "static_cell",
+ "stm32-fmc",
 ]
 
 [[package]]

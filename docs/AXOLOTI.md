@@ -89,22 +89,33 @@ the board runs from a DC supply.
 |---|---|---|---|
 | 1 | Clock, LEDs, button, log console, DIN MIDI | `board-test` | verified |
 | 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
-| 3 | SDRAM up, memory test, the sequencer state placed in it | | open |
-| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | | open |
+| 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | built |
+| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | built |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
 | side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install and boot verified; update and rollback to be confirmed |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
-Stage 3 note: `App` is about 260 kB and does not fit in internal RAM, but
-`App::new()` is a `const fn`, so it can be a `static` that the linker places
-in an SDRAM section. The firmware must bring up the FMC before touching it.
-Timing critical state stays as it is; SDRAM at 84 MHz is fast enough for a
-sequencer (the original firmware ran audio delay lines from it).
+Stage 3: the sequencer state (`App`, about 260 kB) lives at the start of the
+SDRAM. It is created at run time, not stored in the firmware image, and
+creating it needs about 530 kB of stack, so that one call runs on a stack in
+the SDRAM as well (`memory.rs`). Every boot tests all 8 MB first; a failure
+is reported on the console and the red LED, and the firmware stays up for
+updates.
 
-Stage 4 note: with the laptop out of the picture the synth side is DIN MIDI.
-Whether the micro USB port should also appear as a USB MIDI device (so a
-computer sees "neopush" like on Linux) is an open product question.
+Stage 4: `neopush` is the Linux main loop transplanted: every 500 µs it
+feeds Push and DIN input into the core, calls `poll(now_us)` and renders.
+The synth side is DIN MIDI (notes and clock out; clock, transport and remote
+control in). Differences from Linux, all in the platform:
+
+- Nothing blocks. If the DIN queue is full a message is dropped and counted
+  (console, red LED) instead of stalling the sequencer.
+- The Push may come and go. The sequencer keeps running without it and
+  redraws from scratch when it is attached.
+- No storage yet: saving a project fails, nothing can be loaded.
+
+Whether the micro USB port should also be a USB MIDI device ("neopush", as
+on Linux) is postponed; that port is the console and update channel for now.
 
 ## Building, installing, updating
 
@@ -201,6 +212,21 @@ Stage 2, `./flash.sh push-test` (Push in the big USB socket, console open):
 - [ ] Buttons light while held; encoders count on display line 4.
 - [ ] Unplug and replug the Push: it comes back by itself.
 - [ ] No stuck or lost LED updates when mashing many pads (USB throughput).
+
+Stages 3 and 4, `./flash.sh neopush` (Push on the host port, a synth on DIN
+MIDI out, console open):
+
+- [ ] Console prints `neopush: SDRAM ok, sequencer state is N bytes` and
+      `neopush: running`.
+- [ ] The Push shows the same screen as with the Linux app; green LED on.
+- [ ] Entering steps and pressing Play plays the synth on DIN MIDI out.
+- [ ] Tempo feels right and steady (compare against the Linux app or a
+      metronome: the board's clock, not the laptop's, now sets it).
+- [ ] MIDI clock out drives a slaved device; as a slave, neopush follows
+      clock and start/stop on DIN MIDI in.
+- [ ] Unplug the Push while playing: the synth keeps playing. Replug: the
+      display and pads come back complete.
+- [ ] The line printed every 10 s shows `din dropped 0`.
 
 Updates (after one `./flash.sh push-test` in ROM mode):
 

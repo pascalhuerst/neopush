@@ -1,0 +1,198 @@
+//! neopush, standalone: the sequencer from `neopush-core` on the Axoloti
+//! Core, with the Push 1 on the USB host port and the synths on DIN MIDI.
+//!
+//! This file is only the platform's main loop, the same shape as the Linux
+//! one in `apps/neopush`: feed input into the core, let it run, send what it
+//! produces. All behaviour is in `neopush_core::app`.
+//!
+//! - DIN MIDI out: notes and MIDI clock. DIN MIDI in: clock, start/stop and
+//!   remote control, exactly as the "neopush in" port on Linux.
+//! - The sequencer does not depend on the Push: it keeps playing when the
+//!   Push is unplugged and redraws everything when it comes back.
+//! - Green LED: a Push is connected. Red LED: trouble, see the console.
+//! - Projects cannot be saved yet (no SD card support, stage 5).
+#![no_std]
+#![no_main]
+
+use embassy_executor::Spawner;
+use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::usart::{self, BufferedUart};
+use embassy_stm32::usb::HostDriver;
+use embassy_stm32::{bind_interrupts, peripherals, usb, Peri};
+use embassy_time::{Duration, Instant, Ticker};
+use embassy_usb::host::BusState;
+use neopush_axoloti::bridge::{MidiPipe, PipeIn, PipeOut};
+use neopush_axoloti::storage::NoStorage;
+use neopush_axoloti::{board, din, memory, pushusb, sdram, sdram_init, update};
+use neopush_core::app::Request;
+use neopush_core::hal::MidiIn;
+use neopush_core::midi::MidiParser;
+use neopush_core::push::{Push, PushEvent};
+use static_cell::StaticCell;
+
+bind_interrupts!(struct Irqs {
+    OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
+    OTG_HS => usb::HostInterruptHandler<peripherals::USB_OTG_HS>;
+    USART6 => usart::BufferedInterruptHandler<peripherals::USART6>;
+});
+
+/// Core period. The Linux app uses the same; the sequencer's own timing
+/// comes from the timestamps, this only bounds the jitter.
+const TICK: Duration = Duration::from_micros(500);
+
+static DIN_TX: MidiPipe<1024> = MidiPipe::new();
+static DIN_RX: MidiPipe<256> = MidiPipe::new();
+static PUSH: pushusb::Link<4096, 512> = pushusb::Link::new();
+
+type Host = HostDriver<'static, peripherals::USB_OTG_HS>;
+
+#[embassy_executor::task]
+async fn device_port_task(
+    driver: update::UsbDriver,
+    flash: Peri<'static, peripherals::FLASH>,
+    watchdog: Peri<'static, peripherals::IWDG>,
+) -> ! {
+    update::run(driver, flash, watchdog).await
+}
+
+#[embassy_executor::task]
+async fn din_task(uart: BufferedUart<'static>) -> ! {
+    din::run(uart, &DIN_TX, &DIN_RX).await
+}
+
+#[embassy_executor::task]
+async fn host_task(driver: Host) -> ! {
+    static BUS_STATE: BusState = BusState::new();
+    let (ctrl, bus) = embassy_usb::host::bus(driver, &BUS_STATE);
+    pushusb::serve(ctrl, bus, &PUSH).await
+}
+
+#[embassy_executor::main]
+async fn main(spawner: Spawner) {
+    let p = embassy_stm32::init(board::config());
+
+    static EP_OUT: StaticCell<[u8; 256]> = StaticCell::new();
+    let mut usb_config = usb::Config::default();
+    usb_config.vbus_detection = false;
+    let device = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
+    spawner.spawn(device_port_task(device, p.FLASH, p.IWDG).unwrap());
+
+    let mut green = Output::new(p.PG6, Level::Low, Speed::Low);
+    let mut red = Output::new(p.PC6, Level::Low, Speed::Low);
+
+    // External memory first: the sequencer state lives there.
+    let ram = sdram_init!(p);
+    // SAFETY: the SDRAM was just initialised and nothing uses it yet.
+    if let Err(word) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
+        // Without memory there is no sequencer. Stay up for the console and
+        // for firmware updates, and say so.
+        red.set_high();
+        loop {
+            log::error!("SDRAM test failed at word {} of {}", word, sdram::SIZE / 4);
+            embassy_time::Timer::after_secs(2).await;
+        }
+    }
+    log::info!("neopush: SDRAM ok, sequencer state is {} bytes", memory::APP_SIZE);
+    // SAFETY: SDRAM works (tested above); called exactly once.
+    let app = unsafe { memory::place_app() };
+
+    static TX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
+    static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
+    let uart = BufferedUart::new(
+        p.USART6,
+        p.PG14,
+        p.PG9,
+        Irqs,
+        TX_BUF.init([0; 256]),
+        RX_BUF.init([0; 256]),
+        din::config(),
+    )
+    .unwrap();
+    spawner.spawn(din_task(uart).unwrap());
+
+    // Power for the USB host port (switch is active low), then the host.
+    let _vbus = Output::new(p.PD7, Level::Low, Speed::Low);
+    let host = HostDriver::new_fs_host(p.USB_OTG_HS, p.PB15, p.PB14, Irqs);
+    spawner.spawn(host_task(host).unwrap());
+
+    let mut storage = NoStorage;
+    let mut synth_out = PipeOut(&DIN_TX);
+    let mut synth_in = PipeIn(&DIN_RX);
+    let mut push_in = PipeIn(&PUSH.from_push);
+    let mut push = Push::new(PipeOut(&PUSH.to_push));
+    let mut push_parser = MidiParser::<256>::new();
+    let mut synth_parser = MidiParser::<64>::new();
+    app.set_project_slots(0);
+    app.load_settings(&mut storage);
+
+    // Set when the Push has to be redrawn: after it was attached, and when
+    // a redraw did not fit into the output queue and must be continued.
+    let mut redraw = false;
+    let mut dropped = 0u32;
+    let mut ticks = 0u32;
+    let mut buf = [0u8; 128];
+    let mut ticker = Ticker::every(TICK);
+    log::info!("neopush: running");
+
+    loop {
+        ticker.next().await;
+        let now_us = Instant::now().as_micros();
+
+        if PUSH.attached.try_take().is_some() {
+            // A Push that was just plugged in shows anything; forget what we
+            // believe its LEDs and display look like and draw from scratch.
+            push = Push::new(PipeOut(&PUSH.to_push));
+            let _ = push.clear_all();
+            redraw = true;
+        }
+        green.set_level(PUSH.is_online().into());
+
+        // Output to the synths is never allowed to block the sequencer. If
+        // the DIN queue is full the message is dropped and counted.
+        let n = push_in.read(&mut buf).unwrap_or(0);
+        push_parser.parse(&buf[..n], |msg| {
+            if let Some(event) = PushEvent::from_midi(&msg) {
+                dropped += app.on_push_event(event, &mut synth_out).is_err() as u32;
+            }
+        });
+
+        let n = synth_in.read(&mut buf).unwrap_or(0);
+        synth_parser.parse(&buf[..n], |msg| {
+            dropped += app.on_midi_in(&msg, now_us, &mut synth_out).is_err() as u32;
+        });
+
+        dropped += app.poll(now_us, &mut synth_out).is_err() as u32;
+        while let Some(request) = app.take_request() {
+            match request {
+                Request::SaveProject(slot) => app.save_project(slot, &mut storage),
+                Request::LoadProject(slot) => {
+                    dropped += app.load_project(slot, &mut storage, &mut synth_out).is_err() as u32
+                }
+                Request::SaveSettings => app.save_settings(&mut storage),
+            }
+            dropped += app.poll(now_us, &mut synth_out).is_err() as u32;
+        }
+
+        if (app.take_dirty() || redraw) && PUSH.is_online() {
+            // The driver only sends what changed and only marks as sent what
+            // was accepted, so a redraw cut short by a full queue simply
+            // continues on the next tick.
+            redraw = app.render(&mut push).is_err();
+        }
+
+        ticks += 1;
+        if ticks.is_multiple_of(20_000) {
+            // Every 10 s: enough to see trouble, not enough to be noise.
+            let usb = PUSH.stats.take();
+            log::info!(
+                "neopush: push out {} B / in {} B, worst transfer {} us, din dropped {}",
+                usb.bytes_out,
+                usb.bytes_in,
+                usb.worst_out_us,
+                dropped
+            );
+            red.set_level((dropped > 0).into());
+            dropped = 0;
+        }
+    }
+}

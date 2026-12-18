@@ -172,8 +172,8 @@ hardware checklist per stage are in `docs/AXOLOTI.md`.
 - [x] Stage 2 `push-test` confirmed: Push on the USB host port (go/no-go: go)
 - [x] Bootloader with swap + rollback, install verified
 - [ ] Update without the button and rollback confirmed on the board
-- [ ] Stage 3: SDRAM, sequencer state placed in it
-- [ ] Stage 4: firmware binary running `neopush-core::app` unchanged
+- [ ] Stage 3: SDRAM, sequencer state placed in it (built, to be confirmed)
+- [ ] Stage 4: firmware binary `neopush` running `neopush-core::app` unchanged (built, to be confirmed)
 - [ ] Stage 5: projects on the SD card
 - [ ] Later: CV / gate outputs
 

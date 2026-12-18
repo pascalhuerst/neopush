@@ -32,6 +32,7 @@ embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "2
 embassy-usb-dfu = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["dfu"] }
 log = "0.4"
 static_cell = "2"
+stm32-fmc = "0.4.0"
 embedded-io-async = "0.7.0"
 
 [profile.release]
