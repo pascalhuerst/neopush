@@ -1,0 +1,10 @@
+[package]
+name = "neopush-hal-linux"
+description = "Linux (ALSA) implementation of the neopush HAL traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+neopush-core.workspace = true
+midir = "0.11"

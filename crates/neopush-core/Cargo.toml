@@ -1,0 +1,8 @@
+[package]
+name = "neopush-core"
+description = "Platform independent Push 1 protocol and neopush business logic (no_std)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
