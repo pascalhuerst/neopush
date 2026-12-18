@@ -32,9 +32,10 @@ static DIN_RX: MidiPipe<256> = MidiPipe::new();
 async fn device_port_task(
     driver: update::UsbDriver,
     flash: Peri<'static, peripherals::FLASH>,
-    watchdog: Peri<'static, peripherals::IWDG>,
+    watchdog: update::Watchdog,
+    boot: update::Boot,
 ) -> ! {
-    update::run(driver, flash, watchdog).await
+    update::run(driver, flash, watchdog, boot).await
 }
 
 #[embassy_executor::task]
@@ -45,12 +46,14 @@ async fn din_task(uart: BufferedUart<'static>) -> ! {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(board::config());
+    let (boot, watchdog) = update::start("board-test", p.IWDG);
+    neopush_axoloti::crumb::stage(neopush_axoloti::crumb::Stage::Running);
 
     static EP_OUT: StaticCell<[u8; 256]> = StaticCell::new();
     let mut usb_config = usb::Config::default();
     usb_config.vbus_detection = false;
     let driver = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
-    spawner.spawn(device_port_task(driver, p.FLASH, p.IWDG).unwrap());
+    spawner.spawn(device_port_task(driver, p.FLASH, watchdog, boot).unwrap());
 
     static TX_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 64]> = StaticCell::new();

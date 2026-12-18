@@ -7,6 +7,7 @@
 
 pub mod board;
 pub mod bridge;
+pub mod crumb;
 pub mod din;
 pub mod memory;
 pub mod sdram;
@@ -25,6 +26,7 @@ use core::panic::PanicInfo;
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log::error!("PANIC: {}", info);
+    crumb::end(crumb::End::Panic, 0);
     embassy_stm32::pac::GPIOC.bsrr().write(|w| w.set_bs(6, true));
     loop {
         cortex_m::asm::wfi();
@@ -32,9 +34,11 @@ fn panic(info: &PanicInfo) -> ! {
 }
 
 /// A crash below the level of a panic (bad memory access and the like):
-/// both LEDs on, solid, until the watchdog resets the board.
+/// both LEDs on, solid, until the watchdog resets the board. The address of
+/// the failing instruction is left for the next boot to print.
 #[cortex_m_rt::exception]
-unsafe fn HardFault(_frame: &cortex_m_rt::ExceptionFrame) -> ! {
+unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
+    crumb::end(crumb::End::HardFault, frame.pc());
     embassy_stm32::pac::GPIOC.bsrr().write(|w| w.set_bs(6, true));
     embassy_stm32::pac::GPIOG.bsrr().write(|w| w.set_bs(6, true));
     loop {

@@ -93,7 +93,7 @@ the board runs from a DC supply.
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | built |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
-| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot and update verified; rollback to be confirmed |
+| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
 Stage 3: the sequencer state (`App`, about 260 kB) lives at the start of the
@@ -164,6 +164,30 @@ and `embassy-usb-dfu`; images are not signed.
 
 "Good" deliberately means "can still take the next update". A firmware that
 is confirmed and then turns out to be musically wrong can simply be replaced.
+
+What the console says at every start (`update.rs`, `crumb.rs`):
+
+```
+== neopush (built 0050d0f 15:27 UTC) ==
+boot: reset by software; this firmware is NEW and on probation (rolled back if it resets before confirming)
+previous run: ended by an update
+update: new firmware confirmed as good
+```
+
+- The second line is one of: confirmed good / new and on probation / the
+  last update failed and was rolled back.
+- `previous run` reports how the run before this reset ended, even if that
+  was a different firmware that has been rolled back since: the stage it was
+  in, panic or hard fault, and the address of the failing instruction. This
+  is the replacement for a debugger. It survives resets, not power-off.
+- A firmware that crashed while setting up its memory starts in **safe mode**
+  the next time (console and updates only) instead of crashing in a loop.
+- The watchdog starts first thing in `main`, so a crash before any task has
+  run still ends in a reset, and for an unconfirmed firmware in a rollback.
+
+There are no "slots A and B" to report: the bootloader swaps, so the running
+firmware is always in the same place. The three states above are the
+equivalent information.
 
 What the LEDs say:
 
@@ -236,6 +260,8 @@ Updates (after one `./flash.sh push-test` in ROM mode):
 - [x] Update without touching the board: download, swap, new firmware starts
       and prints `update: new firmware confirmed as good` (seen with `neopush`).
 - [ ] `./flash.sh push-test` the same way brings the spike back.
+- [x] Rollback happened for real: a `neopush` build that crashed at start
+      was replaced by the previous firmware after a power cycle.
 - [ ] Fallback: update, then pull the USB cable while both LEDs are on or
       within 5 s after they go off; after replugging, the *previous* firmware
       runs (possibly after another swap).

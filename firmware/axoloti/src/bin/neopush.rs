@@ -22,6 +22,7 @@ use embassy_stm32::{bind_interrupts, peripherals, usb, Peri};
 use embassy_time::{Duration, Instant, Ticker};
 use embassy_usb::host::BusState;
 use neopush_axoloti::bridge::{MidiPipe, PipeIn, PipeOut};
+use neopush_axoloti::crumb::{self, Stage};
 use neopush_axoloti::storage::NoStorage;
 use neopush_axoloti::{board, din, memory, pushusb, sdram, sdram_init, update};
 use neopush_core::app::Request;
@@ -50,9 +51,10 @@ type Host = HostDriver<'static, peripherals::USB_OTG_HS>;
 async fn device_port_task(
     driver: update::UsbDriver,
     flash: Peri<'static, peripherals::FLASH>,
-    watchdog: Peri<'static, peripherals::IWDG>,
+    watchdog: update::Watchdog,
+    boot: update::Boot,
 ) -> ! {
-    update::run(driver, flash, watchdog).await
+    update::run(driver, flash, watchdog, boot).await
 }
 
 #[embassy_executor::task]
@@ -70,18 +72,37 @@ async fn host_task(driver: Host) -> ! {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(board::config());
+    let (boot, watchdog) = update::start("neopush", p.IWDG);
+    let previous = boot.previous;
 
     static EP_OUT: StaticCell<[u8; 256]> = StaticCell::new();
     let mut usb_config = usb::Config::default();
     usb_config.vbus_detection = false;
     let device = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
-    spawner.spawn(device_port_task(device, p.FLASH, p.IWDG).unwrap());
+    spawner.spawn(device_port_task(device, p.FLASH, watchdog, boot).unwrap());
 
     let mut green = Output::new(p.PG6, Level::Low, Speed::Low);
     let mut red = Output::new(p.PC6, Level::Low, Speed::Low);
 
+    if let Some(previous) = previous.filter(|r| r.died_in_memory_setup()) {
+        // This firmware crashed last time while setting up its memory. Doing
+        // the same again would crash again, forever. Stay up without the
+        // sequencer instead, so the console and updates keep working. The
+        // next reset or power cycle tries normally again.
+        red.set_high();
+        loop {
+            log::error!(
+                "SAFE MODE: the last start crashed while {}. Sequencer not started; update or power-cycle.",
+                previous.stage_name()
+            );
+            embassy_time::Timer::after_secs(3).await;
+        }
+    }
+
     // External memory first: the sequencer state lives there.
+    crumb::stage(Stage::SdramInit);
     let ram = sdram_init!(p);
+    crumb::stage(Stage::SdramTest);
     // SAFETY: the SDRAM was just initialised and nothing uses it yet.
     if let Err(bad) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
         // Without memory there is no sequencer. Stay up for the console and
@@ -100,8 +121,10 @@ async fn main(spawner: Spawner) {
         }
     }
     log::info!("neopush: SDRAM ok, sequencer state is {} bytes", memory::APP_SIZE);
+    crumb::stage(Stage::CreatingApp);
     // SAFETY: SDRAM works (tested above); called exactly once.
     let app = unsafe { memory::place_app() };
+    crumb::stage(Stage::Running);
 
     static TX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
