@@ -15,7 +15,7 @@ use crate::seq::generate::{GenPattern, MAX_RANGE};
 use crate::seq::Quantize;
 use crate::seq::{
     DrumPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
-    TrackKind, LANES, MAX_STEPS, MAX_SWING, PATTERNS, TRACKS,
+    TrackKind, LANES, MAX_STEPS, MAX_SWING, PATTERNS, TICKS_PER_BAR, TRACKS,
 };
 
 /// First of the eight CCs (one per track) that mute tracks from outside.
@@ -1083,7 +1083,7 @@ impl App {
             if self.clock.source() == ClockSource::Internal && self.seq.ticks().is_multiple_of(TICKS_PER_MIDI_CLOCK) {
                 out.send(&[MIDI_CLOCK])?;
             }
-            let before = self.seq.position(self.track);
+            let before = (self.seq.position(self.track), self.bar_progress());
             let switching = self.seq.tracks.iter().any(|t| t.cued().is_some());
             let mut result = Ok(());
             let mut events = false;
@@ -1094,7 +1094,7 @@ impl App {
                 }
             });
             result?;
-            if events || switching || before != self.seq.position(self.track) {
+            if events || switching || before != (self.seq.position(self.track), self.bar_progress()) {
                 self.clamp_pages();
                 self.dirty = true;
             }
@@ -1431,6 +1431,13 @@ impl App {
         }
     }
 
+    /// Which eighth of the current 4/4 bar is playing (`0..8`), if playing.
+    /// Pattern, scene and project switches wait for the end of this bar.
+    fn bar_progress(&self) -> Option<usize> {
+        let tick = self.seq.ticks().checked_sub(1).filter(|_| self.seq.is_playing())?;
+        Some((tick % TICKS_PER_BAR * 8 / TICKS_PER_BAR) as usize)
+    }
+
     fn session_color(&self, pad: Pad) -> Rgb {
         let (track, pattern) = (&self.seq.tracks[pad.x as usize], 7 - pad.y as usize);
         if track.cued() == Some(pattern) {
@@ -1507,6 +1514,7 @@ impl App {
         for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
             push.set_button(button, dim_if(melodic))?;
         }
+        let bar = if session { self.bar_progress() } else { None };
         for i in 0..TRACKS {
             let other = &self.seq.tracks[i];
             let color = kind_color(other.kind());
@@ -1517,10 +1525,16 @@ impl App {
             } else if self.view == View::Setup {
                 (color, BiLed::Off)
             } else {
-                (
-                    if i == t { color } else { color.dimmer() },
-                    if other.muted { BiLed::dim(BiColor::Red) } else { BiLed::on(BiColor::Green) },
-                )
+                let mute_color = if other.muted { BiColor::Red } else { BiColor::Green };
+                let mute = match bar {
+                    // Session view while playing: the row fills up over the
+                    // bar; the colour still tells which tracks are muted.
+                    Some(now) if i <= now => BiLed::on(mute_color),
+                    Some(_) => BiLed::dim(mute_color),
+                    None if other.muted => BiLed::dim(BiColor::Red),
+                    None => BiLed::on(BiColor::Green),
+                };
+                (if i == t { color } else { color.dimmer() }, mute)
             };
             push.set_button_rgb(Button::Lower(i as u8), select)?;
             push.set_button_bi(Button::Upper(i as u8), mute)?;
@@ -2094,6 +2108,35 @@ mod tests {
         assert!(!title(&app, &mut d).contains("GENERATOR"));
         let mut push = Push::new(Capture::default());
         app.render(&mut push).unwrap();
+    }
+
+    #[test]
+    fn session_view_shows_bar_progress_on_the_mute_row() {
+        let mut app = App::new();
+        let mut out = Capture::default();
+        let led = |app: &App, i: u8| {
+            let mut push = Push::new(Capture::default());
+            app.render(&mut push).unwrap();
+            let cc = Button::Upper(i).cc();
+            push.out().0.iter().rev().find(|m| m.len() == 3 && m[0] == 0xB0 && m[1] == cc).map(|m| m[2])
+        };
+        button(&mut app, &mut out, Button::Session);
+        button(&mut app, &mut out, Button::Upper(7)); // mute track 8
+        assert_eq!(app.bar_progress(), None);
+        assert_eq!(led(&app, 5), Some(BiLed::on(BiColor::Green).value()), "stopped: plain mute state");
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 1_100_000); // 120 BPM: a bit over half a bar
+        assert_eq!(app.bar_progress(), Some(4));
+        assert_eq!(led(&app, 0), Some(BiLed::on(BiColor::Green).value()));
+        assert_eq!(led(&app, 4), Some(BiLed::on(BiColor::Green).value()));
+        assert_eq!(led(&app, 5), Some(BiLed::dim(BiColor::Green).value()));
+        assert_eq!(led(&app, 7), Some(BiLed::dim(BiColor::Red).value()), "muted stays red");
+        run(&mut app, &mut out, 1_100_500, 2_100_000); // into the next bar
+        assert_eq!(app.bar_progress(), Some(0));
+        assert!(app.take_dirty(), "progress redraws");
+        // The note view keeps the plain mute state.
+        button(&mut app, &mut out, Button::Session);
+        assert_eq!(led(&app, 5), Some(BiLed::on(BiColor::Green).value()));
     }
 
     #[test]

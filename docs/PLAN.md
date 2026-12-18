@@ -141,6 +141,7 @@ To verify on hardware (new in this round)
 - [ ] Browse after an edit: title shows "unsaved edits", first tap warns, second tap loads
 - [ ] Device: encoders 1/2 change control channel and switch timing; lower buttons flip empty tracks between Drum and Melodic
 - [ ] Settings survive a restart of `neopush`
+- [ ] Session view while playing: the mute row fills left to right once per bar (bright = passed, dim = to come), muted tracks stay red; a pattern switch lands when it wraps
 - [ ] Setup: encoder 4 changes the note colour, encoder 5 the grid brightness; the top pad row previews both; notes on the step pads follow
 
 - [x] Generator on melodic tracks (first version): 8 parameters, seed, evolve, drop notes, freeze
