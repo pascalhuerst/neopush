@@ -80,6 +80,47 @@ fn adjust(fine: bool, value: i32, steps: i32, table: &[i32]) -> i32 {
     value
 }
 
+/// Names of [`Rgb::HUES`], for the setup screen.
+const HUE_NAMES: [&str; 14] = [
+    "Red", "Amber", "Yellow", "Lime", "Green", "Spring", "Teal", "Cyan", "Sky", "Ocean", "Blue", "Orchid",
+    "Magenta", "Pink",
+];
+/// Default colour of notes: index of yellow in [`Rgb::HUES`]. The blue of the
+/// original Push workflow is by far the weakest LED colour of a Push 1.
+const DEFAULT_NOTE_HUE: u8 = 2;
+
+/// How strongly the empty steps of the grid are lit (device setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Grid {
+    /// Empty steps dark, beat markers faint: notes stand out most.
+    Dark,
+    /// Every empty step faint, no beat markers.
+    Even,
+    /// Empty steps faint, beat markers half bright.
+    Bright,
+}
+
+impl Grid {
+    const ALL: [Grid; 3] = [Grid::Dark, Grid::Even, Grid::Bright];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Grid::Dark => "Dark",
+            Grid::Even => "Even",
+            Grid::Bright => "Bright",
+        }
+    }
+
+    /// Colour of an empty step; `beat` marks every fourth one.
+    const fn color(self, beat: bool) -> Rgb {
+        match (self, beat) {
+            (Grid::Dark, false) => Rgb::OFF,
+            (Grid::Bright, true) => Rgb::GREY,
+            _ => Rgb::DARK_GREY,
+        }
+    }
+}
+
 /// Colour identifying a track type.
 pub const fn kind_color(kind: TrackKind) -> Rgb {
     match kind {
@@ -214,6 +255,10 @@ pub struct App {
     confirm_load: Option<u8>,
     /// Device settings changed and need saving.
     settings_changed: bool,
+    /// Colour of notes on the step pads: index into [`Rgb::HUES`].
+    note_hue: u8,
+    /// Brightness of the empty steps.
+    grid: Grid,
     /// Bit per project slot that contains a saved project.
     project_slots: u64,
     /// One-off text for the status line (errors, confirmations).
@@ -261,6 +306,8 @@ impl App {
             modified: false,
             confirm_load: None,
             settings_changed: false,
+            note_hue: DEFAULT_NOTE_HUE,
+            grid: Grid::Dark,
             project_slots: 0,
             message: None,
             duplicate_held: false,
@@ -481,6 +528,11 @@ impl App {
                 let index = (self.seq.quantize.index() as i32 + delta).clamp(0, Quantize::ALL.len() as i32 - 1);
                 self.seq.quantize = Quantize::ALL[index as usize];
             }
+            3 => self.note_hue = (self.note_hue as i32 + delta).clamp(0, Rgb::HUES.len() as i32 - 1) as u8,
+            4 => {
+                let index = Grid::ALL.iter().position(|&g| g == self.grid).unwrap_or(0) as i32 + delta;
+                self.grid = Grid::ALL[index.clamp(0, Grid::ALL.len() as i32 - 1) as usize];
+            }
             2 => {
                 let playing = self.seq.is_playing();
                 self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
@@ -554,9 +606,11 @@ impl App {
         }
     }
 
-    /// Stores the device settings (control channel, switch quantisation).
+    /// Stores the device settings (control channel, switch quantisation,
+    /// pad colours).
     pub fn save_settings<St: Storage>(&mut self, storage: &mut St) {
-        let data = [self.control_channel, self.seq.quantize.index() as u8];
+        let grid = Grid::ALL.iter().position(|&g| g == self.grid).unwrap_or(0) as u8;
+        let data = [self.control_channel, self.seq.quantize.index() as u8, self.note_hue, grid];
         let result = storage
             .begin_write(SETTINGS_SLOT)
             .and_then(|()| storage.write(SETTINGS_MAGIC))
@@ -571,7 +625,8 @@ impl App {
     /// Restores the device settings at start-up. Missing or damaged settings
     /// leave the defaults in place.
     pub fn load_settings<St: Storage>(&mut self, storage: &mut St) {
-        let mut buf = [0u8; 6];
+        // Older files end after the first two settings.
+        let mut buf = [0u8; 8];
         let mut len = 0;
         if !matches!(storage.begin_read(SETTINGS_SLOT), Ok(true)) {
             return;
@@ -582,9 +637,13 @@ impl App {
                 Ok(n) => len += n,
             }
         }
-        if len == buf.len() && &buf[..4] == SETTINGS_MAGIC && buf[4] < 16 && (buf[5] as usize) < Quantize::ALL.len() {
+        if len >= 6 && &buf[..4] == SETTINGS_MAGIC && buf[4] < 16 && (buf[5] as usize) < Quantize::ALL.len() {
             self.control_channel = buf[4];
             self.seq.quantize = Quantize::ALL[buf[5] as usize];
+            if len == 8 && (buf[6] as usize) < Rgb::HUES.len() && (buf[7] as usize) < Grid::ALL.len() {
+                self.note_hue = buf[6];
+                self.grid = Grid::ALL[buf[7] as usize];
+            }
         }
         self.dirty = true;
     }
@@ -1047,19 +1106,38 @@ impl App {
         self.held.iter().flatten().any(|h| h.pad == pad)
     }
 
+    /// Colour of a note on the step pads: the chosen hue, brighter = louder.
+    fn note_color(&self, velocity: u8) -> Rgb {
+        let hue = Rgb::HUES[self.note_hue as usize % Rgb::HUES.len()];
+        if velocity >= 100 {
+            hue
+        } else if velocity >= 50 {
+            hue.dim()
+        } else {
+            hue.dimmer()
+        }
+    }
+
+    /// Setup screen: the top pad row shows eight steps in the chosen colours
+    /// (loud, medium and soft note, then the playhead on a note).
+    fn setup_color(&self, pad: Pad) -> Rgb {
+        if pad.y != 7 {
+            return Rgb::OFF;
+        }
+        match pad.x {
+            1 => self.note_color(127),
+            2 => self.note_color(64),
+            3 => self.note_color(1),
+            6 => Rgb::WHITE,
+            x => self.grid.color(x.is_multiple_of(4)),
+        }
+    }
+
     fn pad_color(&self, pad: Pad, track: &Track, position: Option<usize>) -> Rgb {
         let t = self.track;
         let page = self.page[t] as usize;
         let length = track.pat().length as usize;
-        let note_color = |velocity: u8| {
-            if velocity >= 100 {
-                Rgb::BLUE
-            } else if velocity >= 50 {
-                Rgb::BLUE.dim()
-            } else {
-                Rgb::BLUE.dimmer()
-            }
-        };
+        let note_color = |velocity: u8| self.note_color(velocity);
         match (pad_role(track.kind(), pad), &track.pat().data) {
             (PadRole::DrumStep(i), PatternData::Drum(p)) => {
                 let step = page * DRUM_STEPS_PER_PAGE + i;
@@ -1073,10 +1151,8 @@ impl App {
                     if s.is_empty() { Rgb::GREEN } else { Rgb::WHITE }
                 } else if !s.is_empty() {
                     note_color(s.velocity)
-                } else if step.is_multiple_of(4) {
-                    Rgb::GREY // beat marker
                 } else {
-                    Rgb::DARK_GREY
+                    self.grid.color(step.is_multiple_of(4))
                 }
             }
             (PadRole::Lane(l), PatternData::Drum(p)) => {
@@ -1120,10 +1196,8 @@ impl App {
                     if g.step(step).step.velocity >= 100 { GENERATOR_COLOR } else { GENERATOR_COLOR.dim() }
                 } else if pitch.degree() == 0 {
                     Rgb::CYAN.dimmer()
-                } else if column.is_multiple_of(4) {
-                    Rgb::GREY
                 } else {
-                    Rgb::DARK_GREY
+                    self.grid.color(column.is_multiple_of(4))
                 }
             }
             (PadRole::Cell { column, row }, PatternData::Melodic(p)) => {
@@ -1144,10 +1218,8 @@ impl App {
                     note_color(s.step.velocity)
                 } else if pitch.degree() == 0 {
                     Rgb::CYAN.dimmer() // root rows
-                } else if column.is_multiple_of(4) {
-                    Rgb::GREY
                 } else {
-                    Rgb::DARK_GREY
+                    self.grid.color(column.is_multiple_of(4))
                 }
             }
             _ => Rgb::OFF,
@@ -1315,12 +1387,15 @@ impl App {
                     ("Ctrl Ch", fmt_buf!(8, "{}", self.control_channel + 1)),
                     ("Switch", fmt_buf!(8, "{}", self.seq.quantize.name())),
                     ("Clock", fmt_buf!(8, "{}", if sync == "EXT" { "External" } else { "Internal" })),
+                    ("Notes", fmt_buf!(8, "{}", HUE_NAMES[self.note_hue as usize % HUE_NAMES.len()])),
+                    ("Grid", fmt_buf!(8, "{}", self.grid.name())),
                 ]);
                 if !message.is_empty() {
                     d.set_line(2, message);
-                    d.write(1, 34, "Buttons below: track type");
-                } else {
-                    d.write(2, 34, "Buttons below: track type");
+                }
+                d.write(1, 43, "Top pads: colours");
+                if message.is_empty() {
+                    d.write(2, 43, "Buttons below: type");
                 }
                 for (i, tr) in self.seq.tracks.iter().enumerate() {
                     let name = match tr.kind() {
@@ -1384,7 +1459,7 @@ impl App {
                 View::Note => self.pad_color(pad, track, position),
                 View::Session => self.session_color(pad),
                 View::Project => self.project_color(pad),
-                View::Setup => Rgb::OFF,
+                View::Setup => self.setup_color(pad),
             };
             push.set_pad(pad, color)?;
         }
@@ -1908,6 +1983,17 @@ mod tests {
         assert!(String::from_utf8_lossy(d.line(2)).starts_with("10       Beat"));
         assert_eq!(app.take_request(), None, "settings are saved when the screen is left");
 
+        // Pad colours: note hue and grid brightness, previewed on the top row.
+        assert_eq!((app.setup_color(Pad { x: 1, y: 7 }), app.setup_color(Pad { x: 0, y: 7 })), (Rgb::YELLOW, Rgb::DARK_GREY));
+        assert_eq!(app.setup_color(Pad { x: 5, y: 7 }), Rgb::OFF);
+        turn(&mut app, &mut out, 3, 3); // Yellow -> Spring
+        turn(&mut app, &mut out, 4, 2); // Dark -> Bright
+        assert_eq!(app.setup_color(Pad { x: 1, y: 7 }), Rgb::SPRING);
+        assert_eq!(app.setup_color(Pad { x: 3, y: 7 }), Rgb::SPRING.dimmer());
+        assert_eq!((app.setup_color(Pad { x: 4, y: 7 }), app.setup_color(Pad { x: 5, y: 7 })), (Rgb::GREY, Rgb::DARK_GREY));
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(2)).contains("Spring  Bright"));
+
         // Lower buttons switch the type of empty tracks only.
         button(&mut app, &mut out, Button::Lower(7));
         assert_eq!(app.seq.tracks[7].kind(), TrackKind::Drum);
@@ -1927,6 +2013,7 @@ mod tests {
         let mut fresh = Box::new(App::new());
         fresh.load_settings(&mut storage);
         assert_eq!((fresh.control_channel, fresh.seq.quantize), (9, Quantize::Beat));
+        assert_eq!((fresh.note_hue, fresh.grid), (5, Grid::Bright));
         // Program Change is now obeyed on channel 10 only.
         fresh.on_midi_in(&MidiMessage::ProgramChange { channel: 15, program: 2 }, 0, &mut out).unwrap();
         assert_eq!(fresh.seq.tracks[0].active(), 0);
@@ -2022,7 +2109,7 @@ mod tests {
         let mut out = Capture::default();
         tap(&mut app, &mut out, 3, 7, 127);
         app.render(&mut push).unwrap();
-        assert_eq!(&push.out().0[first..], &[vec![0x90, Pad::new(3, 7).note(), Rgb::BLUE.value()]]);
+        assert_eq!(&push.out().0[first..], &[vec![0x90, Pad::new(3, 7).note(), Rgb::YELLOW.value()]]);
         // Every track type renders, also in the scale view and while holding a step.
         button(&mut app, &mut out, Button::Lower(5));
         down(&mut app, &mut out, 1, 1, 100);

@@ -245,7 +245,7 @@ Stage 2, `./flash.sh push-test` (Push in the big USB socket, console open):
 Stages 3 and 4, `./flash.sh neopush` (Push on the host port, a synth on DIN
 MIDI out, console open):
 
-- [ ] Console prints `neopush: SDRAM ok, sequencer state is N bytes` and
+- [x] Console prints `neopush: SDRAM ok, sequencer state is N bytes` and
       `neopush: running`.
 - [ ] The Push shows the same screen as with the Linux app; green LED on.
 - [ ] Entering steps and pressing Play plays the synth on DIN MIDI out.
