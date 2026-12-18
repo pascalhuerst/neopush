@@ -6,7 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use embassy_futures::select::{select, Either};
 use embassy_time::Instant;
-use embassy_usb::class::midi::host::{MidiError, MidiHost};
+use embassy_usb::class::midi::host::{MidiError, MidiHost, MidiSender};
 use embassy_usb::driver::host::UsbHostAllocator;
 use neopush_core::usbmidi::{self, Encoder, PACKET_LEN};
 
@@ -108,26 +108,32 @@ where
 
     let out = async {
         let mut encoder = Encoder::new(cable);
-        // 3 MIDI bytes make at most one event packet.
-        let mut bytes = [0u8; MAX_OUT / PACKET_LEN * 3];
+        let mut bytes = [0u8; 48];
         let mut packets = [0u8; MAX_OUT];
         loop {
             let n = to_dev.read(&mut bytes).await;
+            // The number of packets per byte varies (a realtime byte or the
+            // end of a SysEx is a packet of its own), so fill the transfer
+            // packet by packet and send whenever it is full.
             let mut len = 0;
-            encoder.encode(&bytes[..n], |p| {
-                packets[len..len + PACKET_LEN].copy_from_slice(&p);
-                len += PACKET_LEN;
-            });
+            for &byte in &bytes[..n] {
+                if let Some(p) = encoder.feed(byte) {
+                    packets[len..len + PACKET_LEN].copy_from_slice(&p);
+                    len += PACKET_LEN;
+                    if len == MAX_OUT {
+                        if let Err(e) = send(&mut tx, &packets[..len], stats).await {
+                            return e;
+                        }
+                        len = 0;
+                    }
+                }
+            }
             if len > 0 {
-                let start = Instant::now();
-                if let Err(e) = tx.write_packet(&packets[..len]).await {
+                if let Err(e) = send(&mut tx, &packets[..len], stats).await {
                     return e;
                 }
-                let us = start.elapsed().as_micros().min(u32::MAX as u64) as u32;
-                stats.worst_out_us.fetch_max(us, Ordering::Relaxed);
-                stats.transfers_out.fetch_add(1, Ordering::Relaxed);
-                stats.bytes_out.fetch_add(n as u32, Ordering::Relaxed);
             }
+            stats.bytes_out.fetch_add(n as u32, Ordering::Relaxed);
         }
     };
 
@@ -153,6 +159,20 @@ where
     match select(out, inp).await {
         Either::First(e) | Either::Second(e) => Stopped::Transfer(e),
     }
+}
+
+/// One OUT transfer, timed for the statistics.
+async fn send<'d, A: UsbHostAllocator<'d>>(
+    tx: &mut MidiSender<'d, A>,
+    packets: &[u8],
+    stats: &Stats,
+) -> Result<(), MidiError> {
+    let start = Instant::now();
+    tx.write_packet(packets).await?;
+    let us = start.elapsed().as_micros().min(u32::MAX as u64) as u32;
+    stats.worst_out_us.fetch_max(us, Ordering::Relaxed);
+    stats.transfers_out.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Dumps the host controller's registers to the log: the raw material for

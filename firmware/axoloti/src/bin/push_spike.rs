@@ -19,7 +19,7 @@ use embassy_futures::select::{select, Either};
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::usart::{self, BufferedUart};
 use embassy_stm32::usb::HostDriver;
-use embassy_stm32::{bind_interrupts, peripherals, usb};
+use embassy_stm32::{bind_interrupts, peripherals, usb, Peri};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Ticker, Timer};
@@ -27,7 +27,7 @@ use embassy_usb::class::midi::host::MidiHost;
 use embassy_usb::driver::host::DeviceEvent;
 use embassy_usb::host::{BusRoute, BusState};
 use neopush_axoloti::bridge::{drain, MidiPipe, PipeIn, PipeOut};
-use neopush_axoloti::{board, din, pushusb, usblog};
+use neopush_axoloti::{board, din, pushusb, update};
 use neopush_core::fmt_buf;
 use neopush_core::hal::{MidiIn, MidiOut};
 use neopush_core::midi::MidiParser;
@@ -56,8 +56,12 @@ static TX_REFUSED: AtomicU32 = AtomicU32::new(0);
 const DISPLAY_PERIOD_MS: u32 = 40;
 
 #[embassy_executor::task]
-async fn log_task(driver: usblog::LogDriver) -> ! {
-    usblog::run(driver).await
+async fn device_port_task(
+    driver: update::UsbDriver,
+    flash: Peri<'static, peripherals::FLASH>,
+    watchdog: Peri<'static, peripherals::IWDG>,
+) -> ! {
+    update::run(driver, flash, watchdog).await
 }
 
 #[embassy_executor::task]
@@ -154,7 +158,7 @@ async fn main(spawner: Spawner) {
     let mut usb_config = usb::Config::default();
     usb_config.vbus_detection = false;
     let log_driver = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
-    spawner.spawn(log_task(log_driver).unwrap());
+    spawner.spawn(device_port_task(log_driver, p.FLASH, p.IWDG).unwrap());
 
     static TX_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 64]> = StaticCell::new();

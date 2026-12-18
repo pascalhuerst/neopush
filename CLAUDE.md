@@ -37,6 +37,8 @@ CV/trigger outputs. No computer, no Ableton Live.
 - `tools/pushtest` — hardware exploration / test CLI.
 - `firmware/axoloti` — firmware for the Axoloti Core (STM32F427), Embassy,
   its own workspace and pinned toolchain; build with `./flash.sh <bin> build`.
+  `./flash.sh <bin>` without `build` writes to the owner's board: only on request.
+- `firmware/axoloti-boot` — its bootloader (swap + rollback, `embassy-boot`).
   Strategy, pin map and bring-up checklist: `docs/AXOLOTI.md`.
 - `docs/DESIGN.md` — owner's direction, architecture rules, UI concept.
 - `docs/PLAN.md` — roadmap and the hardware verification checklist. Keep it

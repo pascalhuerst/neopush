@@ -158,6 +158,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "embassy-boot"
+version = "0.7.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
+dependencies = [
+ "document-features",
+ "embassy-crypto",
+ "embassy-embedded-hal",
+ "embassy-sync",
+ "embedded-storage",
+ "embedded-storage-async",
+]
+
+[[package]]
+name = "embassy-boot-stm32"
+version = "0.8.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
+dependencies = [
+ "cortex-m",
+ "embassy-boot",
+ "embedded-storage",
+]
+
+[[package]]
+name = "embassy-crypto"
+version = "0.1.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
+dependencies = [
+ "unitrait",
+]
+
+[[package]]
 name = "embassy-embedded-hal"
 version = "0.6.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
@@ -331,6 +362,16 @@ dependencies = [
  "heapless",
  "log",
  "portable-atomic",
+]
+
+[[package]]
+name = "embassy-usb-dfu"
+version = "0.3.0"
+source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
+dependencies = [
+ "embassy-boot",
+ "embassy-usb",
+ "embedded-storage",
 ]
 
 [[package]]
@@ -547,12 +588,14 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
+ "embassy-boot-stm32",
  "embassy-executor",
  "embassy-futures",
  "embassy-stm32",
  "embassy-sync",
  "embassy-time",
  "embassy-usb",
+ "embassy-usb-dfu",
  "embassy-usb-logger",
  "embedded-io-async",
  "log",

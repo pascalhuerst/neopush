@@ -12,10 +12,10 @@
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::usart::{self, BufferedUart};
-use embassy_stm32::{bind_interrupts, peripherals, usb};
+use embassy_stm32::{bind_interrupts, peripherals, usb, Peri};
 use embassy_time::{Duration, Ticker};
 use neopush_axoloti::bridge::{MidiPipe, PipeIn, PipeOut};
-use neopush_axoloti::{board, din, usblog};
+use neopush_axoloti::{board, din, update};
 use neopush_core::hal::{MidiIn, MidiOut};
 use neopush_core::midi::MidiParser;
 use static_cell::StaticCell;
@@ -29,8 +29,12 @@ static DIN_TX: MidiPipe<256> = MidiPipe::new();
 static DIN_RX: MidiPipe<256> = MidiPipe::new();
 
 #[embassy_executor::task]
-async fn log_task(driver: usblog::LogDriver) -> ! {
-    usblog::run(driver).await
+async fn device_port_task(
+    driver: update::UsbDriver,
+    flash: Peri<'static, peripherals::FLASH>,
+    watchdog: Peri<'static, peripherals::IWDG>,
+) -> ! {
+    update::run(driver, flash, watchdog).await
 }
 
 #[embassy_executor::task]
@@ -46,7 +50,7 @@ async fn main(spawner: Spawner) {
     let mut usb_config = usb::Config::default();
     usb_config.vbus_detection = false;
     let driver = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
-    spawner.spawn(log_task(driver).unwrap());
+    spawner.spawn(device_port_task(driver, p.FLASH, p.IWDG).unwrap());
 
     static TX_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 64]> = StaticCell::new();

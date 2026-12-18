@@ -9,13 +9,16 @@ pub mod board;
 pub mod bridge;
 pub mod din;
 pub mod pushusb;
-pub mod usblog;
+pub mod update;
 
 use core::panic::PanicInfo;
 
-/// Without a debug probe the only way to see a panic is the log on the USB
-/// device port and the red LED, which is switched on here by register write
-/// so it works no matter who owns the pin.
+/// Without a debug probe the only way to see a panic is the red LED, which
+/// is switched on here by register write so it works no matter who owns the
+/// pin. Nothing runs any more after this, so the watchdog started by
+/// [`update::run`] resets the board a few seconds later; if this firmware
+/// was a fresh update that had not confirmed itself yet, the bootloader then
+/// brings the previous one back.
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
     log::error!("PANIC: {}", info);

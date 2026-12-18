@@ -87,6 +87,7 @@ device class we need.
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | | open |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
+| side | Bootloader with swap + rollback, updates over USB without the button | `axoloti-boot` + `update.rs` | built |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
 Stage 3 note: `App` is about 260 kB and does not fit in internal RAM, but
@@ -99,32 +100,65 @@ Stage 4 note: with the laptop out of the picture the synth side is DIN MIDI.
 Whether the micro USB port should also appear as a USB MIDI device (so a
 computer sees "neopush" like on Linux) is an open product question.
 
-## Building and flashing
+## Building, installing, updating
 
 ```
 cd firmware/axoloti
-./flash.sh bringup build     # build only -> target/bringup.bin
-./flash.sh bringup           # build and flash
-cargo clippy --release       # lint (there is no test harness on the target)
+./flash.sh push_spike build   # build only -> target/push_spike.bin
+./flash.sh push_spike         # build and load (update or install, see below)
+cargo clippy --release        # lint (there is no test harness on the target)
 ```
 
 First use installs Rust 1.100 with the `thumbv7em-none-eabihf` target through
 rustup, automatically, from `rust-toolchain.toml`.
 
-Flashing **replaces the Axoloti firmware** on the board. Patches stored in
-the upper half of the flash are not erased by a 70..130 kB image, but treat
-them as lost. To go back, flash the original firmware from the Axoloti
-patcher in the same DFU mode.
-
-1. Unplug the board. Hold **S1**, plug the micro USB cable into the laptop,
-   release. `lsusb` must now show `0483:df11` instead of `16c0:0442`.
-2. `./flash.sh <binary>`. dfu-util writes the image and starts it.
-3. If dfu-util lacks permission: the Axoloti udev rule
-   (`platform_linux/49-axoloti.rules` in the Axoloti repository) covers
-   `0483:df11`.
-
-The log console is a USB serial port on the same micro USB cable:
+The log console is a USB serial port on the micro USB cable:
 `cat /dev/ttyACM0` (messages are buffered until the port is opened).
+
+### Updates without the button
+
+Flash layout (`firmware/axoloti-boot/memory.x`):
+
+| Partition | Address | Size | Content |
+|---|---|---|---|
+| bootloader | `0x0800_0000` | 64 K | `firmware/axoloti-boot`, about 8 K used |
+| state | `0x0801_0000` | 64 K | what the bootloader has to do, and swap progress |
+| ACTIVE | `0x0802_0000` | 384 K | the firmware that runs |
+| DFU | `0x0808_0000` | 512 K | the staged update; after a swap, the previous firmware |
+
+How an update goes:
+
+1. `./flash.sh <binary>` sends the image with `dfu-util` to the **running**
+   firmware (USB DFU interface next to the console, `firmware/axoloti/src/update.rs`).
+2. The firmware writes it to the DFU partition, marks it pending and resets.
+3. The bootloader swaps DFU and ACTIVE (both LEDs on, 10 to 20 s) and starts
+   the new firmware, which is now on probation.
+4. After 5 s of uptime with the USB task alive the firmware marks itself
+   good. A reset before that, for any reason (crash, panic, the 8 s watchdog
+   after a hang, pulling the plug), makes the bootloader swap the previous
+   firmware back.
+
+This is the RAUC idea (two slots, mark-good, automatic fallback) with one
+difference: the slots are swapped instead of booted alternately. A
+microcontroller executes in place from a fixed address, so "boot slot B"
+would need every image linked twice; swapping gives the same guarantees with
+one image. The swap is resumable after power loss. Built on `embassy-boot`
+and `embassy-usb-dfu`; images are not signed.
+
+"Good" deliberately means "can still take the next update". A firmware that
+is confirmed and then turns out to be musically wrong can simply be replaced.
+
+The safety net below all of this is the chip's ROM bootloader, which cannot
+be erased: unplug, hold **S1**, plug in the micro USB cable, release
+(`lsusb` shows `0483:df11`), then `./flash.sh <binary>` installs bootloader
+and firmware from scratch. This is also the one-time first installation, and
+it **replaces the Axoloti firmware**; the Axoloti patcher can restore the
+original in the same mode.
+
+The firmware currently uses the Axoloti's own USB ID (`16c0:0442`) so that
+the udev rule Axoloti users already have gives `dfu-util` access without
+root. Development choice; the Axoloti patcher will not recognise the board
+while neopush is on it.
 
 ## Hardware checklist
 
@@ -151,5 +185,16 @@ Stage 2, `./flash.sh push_spike` (Push in the big USB socket, console open):
 - [ ] Buttons light while held; encoders count on display line 4.
 - [ ] Unplug and replug the Push: it comes back by itself.
 - [ ] No stuck or lost LED updates when mashing many pads (USB throughput).
+
+Updates (after one `./flash.sh push_spike` in ROM mode):
+
+- [ ] Install in ROM mode works; firmware starts; console prints
+      `update: new firmware confirmed as good` (first boot) after 5 s.
+- [ ] `./flash.sh bringup` without touching the board: download, both LEDs
+      on for a while, then the green LED blinks once per second.
+- [ ] `./flash.sh push_spike` the same way brings the spike back.
+- [ ] Fallback: update, then pull the USB cable while both LEDs are on or
+      within 5 s after they go off; after replugging, the *previous* firmware
+      runs (possibly after another swap).
 
 When something fails, the console output is what to send back.
