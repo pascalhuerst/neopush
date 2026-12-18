@@ -83,12 +83,19 @@ async fn main(spawner: Spawner) {
     // External memory first: the sequencer state lives there.
     let ram = sdram_init!(p);
     // SAFETY: the SDRAM was just initialised and nothing uses it yet.
-    if let Err(word) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
+    if let Err(bad) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
         // Without memory there is no sequencer. Stay up for the console and
         // for firmware updates, and say so.
         red.set_high();
         loop {
-            log::error!("SDRAM test failed at word {} of {}", word, sdram::SIZE / 4);
+            log::error!(
+                "SDRAM test failed at word {} of {}: wrote {:08x}, read {:08x}",
+                bad.word,
+                sdram::SIZE / 4,
+                bad.expected,
+                bad.found
+            );
+            sdram::log_registers();
             embassy_time::Timer::after_secs(2).await;
         }
     }

@@ -93,7 +93,7 @@ the board runs from a DC supply.
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | built |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
-| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install and boot verified; update and rollback to be confirmed |
+| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot and update verified; rollback to be confirmed |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
 Stage 3: the sequencer state (`App`, about 260 kB) lives at the start of the
@@ -233,8 +233,8 @@ Updates (after one `./flash.sh push-test` in ROM mode):
 - [x] Install in ROM mode works; firmware starts through the bootloader;
       console prints `update: running confirmed firmware` (or `new firmware
       confirmed as good` right after a swap).
-- [ ] `./flash.sh board-test` without touching the board: download, both LEDs
-      on for a while, then the green LED blinks once per second.
+- [x] Update without touching the board: download, swap, new firmware starts
+      and prints `update: new firmware confirmed as good` (seen with `neopush`).
 - [ ] `./flash.sh push-test` the same way brings the spike back.
 - [ ] Fallback: update, then pull the USB cable while both LEDs are on or
       within 5 s after they go off; after replugging, the *previous* firmware
