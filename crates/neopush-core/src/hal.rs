@@ -21,3 +21,18 @@ impl<T: MidiOut + ?Sized> MidiOut for &mut T {
         (**self).send(bytes)
     }
 }
+
+/// Non-volatile storage for projects, addressed by slot number. Data is
+/// written and read as a stream so no platform needs a project sized buffer.
+pub trait Storage {
+    type Error: core::fmt::Debug;
+    /// Starts (over)writing a slot.
+    fn begin_write(&mut self, slot: u8) -> Result<(), Self::Error>;
+    fn write(&mut self, data: &[u8]) -> Result<(), Self::Error>;
+    /// Completes the write; only now may the old content be replaced.
+    fn end_write(&mut self) -> Result<(), Self::Error>;
+    /// Starts reading a slot. Returns `false` if the slot is empty.
+    fn begin_read(&mut self, slot: u8) -> Result<bool, Self::Error>;
+    /// Reads up to `buf.len()` bytes; 0 means end of data.
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
+}

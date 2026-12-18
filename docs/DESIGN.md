@@ -122,6 +122,13 @@ into external RAM (the Axoloti board has SDRAM). To be decided with the board.
    chance 0, 10, 25, 33, 50 …); with Shift it steps through every single
    value. Every new parameter gets a coarse table. Tempo and swing are
    detented encoders and are not geared down (tempo: 1 BPM, Shift 0.1).
+6. **One screen per mode, announced by a title bar.** The normal track
+   screen shows encoder parameters, a status line and the track names. Every
+   other mode (project, session, global scale, step edit) takes over the
+   whole display and puts a title on the top line inside a bar of solid
+   blocks. Nothing of another mode stays visible, and controls that have no
+   label on the current screen do nothing (encoders in session and project
+   view, track buttons in project view). New modes must follow this.
 4. **Immediate and reversible.** Every action is audible at once; generative
    actions must be undoable (Undo button) so exploring is safe.
 
@@ -198,7 +205,22 @@ External control (MIDI into `neopush in`)
 | Song Position | Moves the playhead (External clock only) |
 | Program Change 0–7 on the control channel (16) | Switch to scene 1–8, quantised as above |
 | CC 20–27 on the control channel | Mute (≥ 64) / unmute track 1–8 |
-| CC 0 (Bank Select) on the control channel | Stored; will select the project |
+| CC 0 (Bank Select) 0–63 on the control channel | Load project 1–64 at the next bar line. A Program Change that follows selects the scene of the new project |
+
+Project view (Browse button)
+
+| Control | Function |
+|---|---|
+| Pads | 64 project slots, slot 1 top left. Green = current, blue = saved project, white = about to load, grey = empty |
+| Tap | Load that project (at the next bar line while playing). An empty slot gives an empty project. **Unsaved edits of the current project are lost** |
+| Shift + tap | Save the current project into that slot; it becomes the current slot |
+
+A project is everything the sequencer holds: scale and root, swing, tempo,
+and the eight tracks with type, MIDI channel, mutes and all patterns. Tempo
+is only applied on load when neopush is the clock master. On Linux projects
+are files in `~/.local/share/neopush/projects` (`--projects <dir>` to change).
+Loading keeps the transport running; sounding notes are cut at the switch.
+Saving is always explicit; there is no autosave.
 
 A tap on an empty step creates a note, a tap on a note removes it. Holding a
 note and turning an encoder edits it and keeps it.
@@ -228,8 +250,8 @@ highest degree and are not shown on the grid.
 
 ### Next (*proposal*, in rough order)
 
-1. Projects and persistence (needs a storage trait in the HAL); Bank Select
-   loads the next project in the background and swaps it in at the bar line.
+1. Project handling polish: confirm before a load discards unsaved edits,
+   project names, copy.
 2. A setup page: control channel, switch quantisation, track types.
 3. More external control: CCs for density, swing, transpose.
 4. Generative track type, T-1 inspired: encoders shape a pattern instead of
@@ -260,9 +282,9 @@ checked):
 - It has USB (host or device), 4 TRS MIDI in/out, 2 CV in / 2 CV out (0–5 V).
 
 Status: items 1–3 below exist in a first form (clock slave, Song Position,
-Program Change = scene with bar quantisation, mute CCs). Not built yet: the
-blinking "armed" display, projects via Bank Select, the other CCs, and a
-selectable quantisation.
+Program Change = scene with bar quantisation, mute CCs) and item 4 too
+(Bank Select = project, swapped in at the bar line). Not built yet: the
+blinking "armed" display, the other CCs, and a selectable quantisation.
 
 So yes: Program Change is the right mechanism, it is what the Drop is built
 around. What neopush needs to be a good partner:

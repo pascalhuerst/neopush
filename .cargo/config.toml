@@ -1,0 +1,5 @@
+# The sequencer holds all pattern memory inline (a few hundred kB). On a
+# microcontroller it lives in a `static`; tests build it on the stack and
+# need more than the default 2 MB thread stack in debug builds.
+[env]
+RUST_MIN_STACK = "16777216"

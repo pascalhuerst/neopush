@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use neopush_core::app::App;
+use neopush_core::app::{App, Request};
 use neopush_core::hal::{MidiIn, MidiOut};
 use neopush_core::midi::MidiParser;
 use neopush_core::push::{Push, PushEvent};
+use neopush_hal_linux::storage::FileStorage;
 use neopush_hal_linux::PUSH_PORT_PATTERN;
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -29,6 +30,9 @@ struct Cli {
     /// Name of the virtual MIDI ports for the instruments ("<name> out" / "<name> in").
     #[arg(long, default_value = "neopush")]
     name: String,
+    /// Directory for saved projects [default: ~/.local/share/neopush/projects].
+    #[arg(long)]
+    projects: Option<std::path::PathBuf>,
 }
 
 fn main() -> Result {
@@ -38,6 +42,8 @@ fn main() -> Result {
     eprintln!("Push:        {}", push_out.port_name);
     eprintln!("notes/clock: \"{}\" (connect your synths here)", synth_out.port_name);
     eprintln!("control in:  \"{}\" (clock, start/stop, song position; on channel 16: program change = scene, CC 20-27 = track mutes)", synth_in.port_name);
+    let mut storage = FileStorage::new(cli.projects.clone().unwrap_or_else(FileStorage::default_dir))?;
+    eprintln!("projects:    {}", storage.dir().display());
     eprintln!("Ctrl-C to quit");
 
     let running = Arc::new(AtomicBool::new(true));
@@ -50,6 +56,7 @@ fn main() -> Result {
     let mut app = Box::new(App::new());
     let mut parser = MidiParser::<256>::new();
     let mut synth_parser = MidiParser::<64>::new();
+    app.set_project_slots(storage.slots());
     let mut buf = [0u8; 256];
     let start = Instant::now();
 
@@ -75,6 +82,14 @@ fn main() -> Result {
         result?;
 
         app.poll(now_us, &mut synth_out)?;
+        while let Some(request) = app.take_request() {
+            match request {
+                Request::SaveProject(slot) => app.save_project(slot, &mut storage),
+                Request::LoadProject(slot) => app.load_project(slot, &mut storage, &mut synth_out)?,
+            }
+            // A load happens on the bar line; play on from there right away.
+            app.poll(now_us, &mut synth_out)?;
+        }
         if app.take_dirty() {
             app.render(&mut push)?;
         }

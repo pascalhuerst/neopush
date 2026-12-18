@@ -5,6 +5,8 @@
 //! nothing about MIDI ports or the Push; it turns ticks into [`NoteEvent`]s
 //! which the caller routes to the track's output.
 
+pub mod project;
+
 use crate::clock::PPQN;
 use crate::scale::{Pitch, Scale, ScaleKind};
 
@@ -399,6 +401,13 @@ fn fire(
     out(NoteEvent { track, note, velocity, output });
 }
 
+const DEFAULT_SCALE: Scale = Scale::new(0, ScaleKind::Minor);
+
+/// Track type of an empty project.
+const fn default_kind(track: usize) -> TrackKind {
+    if track < 4 { TrackKind::Drum } else { TrackKind::Melodic }
+}
+
 pub struct Sequencer {
     pub tracks: [Track; TRACKS],
     /// The global scale all melodic tracks play in.
@@ -417,16 +426,17 @@ impl Default for Sequencer {
 }
 
 impl Sequencer {
-    /// Tracks 1-4 are drum tracks on MIDI channels 1-4, tracks 5-8 melodic on 5-8.
+    /// An empty project: tracks 1-4 are drum tracks, 5-8 melodic, on MIDI
+    /// channels 1-8.
     pub const fn new() -> Self {
         Self {
             tracks: [
-                Track::new(TrackKind::Drum, 0), Track::new(TrackKind::Drum, 1),
-                Track::new(TrackKind::Drum, 2), Track::new(TrackKind::Drum, 3),
-                Track::new(TrackKind::Melodic, 4), Track::new(TrackKind::Melodic, 5),
-                Track::new(TrackKind::Melodic, 6), Track::new(TrackKind::Melodic, 7),
+                Track::new(default_kind(0), 0), Track::new(default_kind(1), 1),
+                Track::new(default_kind(2), 2), Track::new(default_kind(3), 3),
+                Track::new(default_kind(4), 4), Track::new(default_kind(5), 5),
+                Track::new(default_kind(6), 6), Track::new(default_kind(7), 7),
             ],
-            scale: Scale::new(0, ScaleKind::Minor),
+            scale: DEFAULT_SCALE,
             swing: 0,
             playing: false,
             tick: 0,
@@ -495,8 +505,23 @@ impl Sequencer {
         self.playing = true;
     }
     /// Stops playback and releases all sounding notes.
-    pub fn stop(&mut self, mut out: impl FnMut(NoteEvent)) {
+    pub fn stop(&mut self, out: impl FnMut(NoteEvent)) {
         self.playing = false;
+        self.release_notes(out);
+    }
+    /// Empties the project (all tracks back to their defaults) without
+    /// touching the transport.
+    pub fn clear(&mut self) {
+        self.scale = DEFAULT_SCALE;
+        self.swing = 0;
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            // One track at a time: a whole sequencer is too big for a stack temporary.
+            *track = Track::new(default_kind(i), i as u8);
+            track.origin = self.tick;
+        }
+    }
+    /// Ends all sounding notes without stopping playback.
+    pub fn release_notes(&mut self, mut out: impl FnMut(NoteEvent)) {
         for (t, track) in self.tracks.iter_mut().enumerate() {
             for voice in track.voices.iter_mut().filter(|v| v.left > 0) {
                 voice.left = 0;
@@ -512,7 +537,8 @@ impl Sequencer {
         }
         let track = &self.tracks[track];
         let pattern = track.pat();
-        let ticks = (self.tick - 1).wrapping_sub(track.origin);
+        // None until the active pattern has played its first tick.
+        let ticks = (self.tick - 1).checked_sub(track.origin)?;
         Some(((ticks / pattern.resolution.ticks()) % pattern.length as u32) as usize)
     }
 

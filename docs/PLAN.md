@@ -121,10 +121,20 @@ To verify on hardware (new in this round)
 - [ ] With the Drop (or any sender) on channel 16: Program Change 0-7 switches scenes on the bar; CC 20-27 mutes tracks
 - [ ] Drop as clock master: start/stop followed; beatjump (Song Position enabled on the Drop) moves the playhead
 
+- [x] Scene buttons mapped to their labels (fixed after hardware test: CC 43 = 1/32t)
+- [x] Encoders: touch gated, geared down 4:1, coarse value steps, Shift = every value
+- [x] Projects: storage trait, sparse file format, project view (Browse), Bank Select = project
+
+To verify on hardware (new in this round)
+- [ ] Encoders feel stable now; untouched encoders do nothing; coarse/fine stepping makes sense
+- [ ] In session view the TOP scene button is scene 1 (I assumed the 1/32t button is the top one)
+- [ ] Browse: Shift+tap saves (pad turns green/blue), tap loads; restart `neopush` and the project is still there
+- [ ] Loading while playing switches on the bar line without a hiccup
+- [ ] Drop: a snapshot with "Prog + Bank" switches project and scene
+
 Next steps
-- [ ] Projects + persistence (storage trait), Bank Select = project
-- [ ] Setup page (control channel, quantisation, track types)
-- [ ] Show armed scene changes more clearly; mark modified parameters on the display
+- [ ] Setup page (control channel, quantisation, track types per project)
+- [ ] Guard against losing unsaved edits; mark modified parameters on the display
 - [ ] Generative track type (see DESIGN.md)
 - [ ] Undo
 

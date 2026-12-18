@@ -6,10 +6,11 @@
 
 use crate::clock::{Clock, ClockSource, Transport, MIDI_CLOCK, MIDI_START, MIDI_STOP, TICKS_PER_MIDI_CLOCK};
 use crate::fmt_buf;
-use crate::hal::MidiOut;
-use crate::push::{BiColor, BiLed, Button, Encoder, MonoLed, Pad, Push, PushEvent, Rgb};
+use crate::hal::{MidiOut, Storage};
+use crate::push::{BiColor, BiLed, Button, Display, Encoder, MonoLed, Pad, Push, PushEvent, Rgb};
 use crate::scale::{Pitch, Scale, ScaleKind, NOTE_NAMES};
 use crate::midi::MidiMessage;
+use crate::seq::project;
 use crate::seq::{
     DrumPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
     TrackKind, LANES, MAX_STEPS, MAX_SWING, PATTERNS, TRACKS,
@@ -17,7 +18,7 @@ use crate::seq::{
 
 /// First of the eight CCs (one per track) that mute tracks from outside.
 pub const CC_TRACK_MUTE: u8 = 20;
-/// Bank Select MSB; reserved for selecting projects.
+/// Bank Select MSB: selects the project slot (0-63), loaded at the next bar line.
 pub const CC_BANK_SELECT: u8 = 0;
 
 /// Steps shown at once on a drum track (upper four pad rows).
@@ -79,6 +80,35 @@ pub const fn kind_color(kind: TrackKind) -> Rgb {
         TrackKind::Drum => Rgb::AMBER,
         TrackKind::Melodic => Rgb::CYAN,
     }
+}
+
+/// What the pad grid shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// Step editing of the selected track.
+    Note,
+    /// Patterns and scenes.
+    Session,
+    /// Project slots.
+    Project,
+}
+
+/// The display layouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    /// Normal: encoder parameters of the selected track, status, track names.
+    Track,
+    StepEdit,
+    Scale,
+    Session,
+    Project,
+}
+
+/// Storage work the app asks the platform to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    SaveProject(u8),
+    LoadProject(u8),
 }
 
 /// What a pad does, depending on the type of the selected track.
@@ -153,14 +183,25 @@ pub struct App {
     delete_held: bool,
     accent: bool,
     scale_view: bool,
-    session_view: bool,
+    view: View,
+    /// The project slot the current project was loaded from / saved to.
+    project: u8,
+    /// Project to load at the next bar line.
+    pending_load: Option<u8>,
+    /// Scene to switch to right after a pending project load.
+    pending_scene: Option<u8>,
+    save_request: Option<u8>,
+    /// Bit per project slot that contains a saved project.
+    project_slots: u64,
+    /// One-off text for the status line (errors, confirmations).
+    message: Option<&'static str>,
     duplicate_held: bool,
     /// Per encoder: is a finger on it, and raw ticks not yet turned into a step.
     encoder_touched: [bool; 11],
     encoder_acc: [i16; 11],
     /// MIDI channel (`0..16`) on which Program Change and control CCs are accepted.
     pub control_channel: u8,
-    /// Last received Bank Select value; will select the project.
+    /// Last received Bank Select value (selects the project).
     pub bank: u8,
     dirty: bool,
 }
@@ -189,7 +230,13 @@ impl App {
             delete_held: false,
             accent: false,
             scale_view: false,
-            session_view: false,
+            view: View::Note,
+            project: 0,
+            pending_load: None,
+            pending_scene: None,
+            save_request: None,
+            project_slots: 0,
+            message: None,
             duplicate_held: false,
             encoder_touched: [false; 11],
             encoder_acc: [0; 11],
@@ -243,6 +290,9 @@ impl App {
     /// Handles a control event from the Push. `out` is the instrument output.
     pub fn on_push_event<S: MidiOut>(&mut self, event: PushEvent, out: &mut S) -> Result<(), S::Error> {
         self.dirty = true;
+        if matches!(event, PushEvent::ButtonPressed(_) | PushEvent::PadPressed { .. }) {
+            self.message = None;
+        }
         match event {
             PushEvent::ButtonPressed(button) => match button {
                 Button::Play => self.toggle_play(out)?,
@@ -254,9 +304,14 @@ impl App {
                 Button::Duplicate => self.duplicate_held = true,
                 Button::Session => {
                     self.release_all_held(out)?;
-                    self.session_view = !self.session_view;
+                    self.view = if self.view == View::Session { View::Note } else { View::Session };
                 }
-                Button::Scene(i) if self.session_view => self.seq.cue_scene(i as usize),
+                Button::Browse => {
+                    self.release_all_held(out)?;
+                    self.view = if self.view == View::Project { View::Note } else { View::Project };
+                }
+                Button::Scene(i) if self.view == View::Session => self.seq.cue_scene(i as usize),
+                Button::Scene(_) if self.view == View::Project => {}
                 Button::Scene(i) => {
                     self.release_all_held(out)?;
                     self.seq.tracks[self.track].pat_mut().resolution = scene_resolution(i as usize);
@@ -273,6 +328,7 @@ impl App {
                 Button::Down => self.scroll_pitch(-1, out)?,
                 Button::OctaveUp => self.scroll_octave(1, out)?,
                 Button::OctaveDown => self.scroll_octave(-1, out)?,
+                Button::Lower(_) | Button::Upper(_) if self.view == View::Project => {}
                 Button::Lower(i) => self.select_track(i as usize, out)?,
                 Button::Upper(i) => {
                     let track = &mut self.seq.tracks[i as usize];
@@ -287,8 +343,9 @@ impl App {
                 Button::Duplicate => self.duplicate_held = false,
                 _ => self.dirty = false,
             },
-            PushEvent::PadPressed { pad, .. } if self.session_view => self.session_pad(pad),
-            PushEvent::PadReleased { .. } if self.session_view => self.dirty = false,
+            PushEvent::PadPressed { pad, .. } if self.view == View::Session => self.session_pad(pad),
+            PushEvent::PadPressed { pad, .. } if self.view == View::Project => self.project_pad(pad),
+            PushEvent::PadReleased { .. } if self.view != View::Note => self.dirty = false,
             PushEvent::PadPressed { pad, velocity } => self.pad_pressed(pad, velocity, out)?,
             PushEvent::PadReleased { pad } => self.pad_released(pad, out)?,
             PushEvent::EncoderTouched { encoder, touched } => {
@@ -336,6 +393,96 @@ impl App {
         }
     }
 
+    /// Project view: 64 slots, slot 1 top left. Tap loads, Shift + tap saves.
+    fn project_pad(&mut self, pad: Pad) {
+        let slot = (7 - pad.y) * 8 + pad.x;
+        if self.shift {
+            self.save_request = Some(slot);
+        } else {
+            self.pending_load = Some(slot);
+            self.pending_scene = None;
+        }
+    }
+
+    /// Tells the app which project slots hold a saved project (for display).
+    pub fn set_project_slots(&mut self, slots: u64) {
+        self.project_slots = slots;
+        self.dirty = true;
+    }
+
+    /// The current project slot.
+    pub fn project(&self) -> u8 {
+        self.project
+    }
+
+    /// A project load waits for the bar line while playing.
+    fn load_due(&self) -> bool {
+        self.pending_load.is_some() && (!self.seq.is_playing() || self.seq.ticks().is_multiple_of(crate::seq::TICKS_PER_BAR))
+    }
+
+    /// Storage work the platform must do now. Call after `poll` until it
+    /// returns `None`, answering with [`App::save_project`] / [`App::load_project`]
+    /// and polling again after a load.
+    pub fn take_request(&mut self) -> Option<Request> {
+        if let Some(slot) = self.save_request.take() {
+            Some(Request::SaveProject(slot))
+        } else if self.load_due() {
+            self.pending_load.take().map(Request::LoadProject)
+        } else {
+            None
+        }
+    }
+
+    /// Saves the current project into `slot`, which becomes the current slot.
+    pub fn save_project<St: Storage>(&mut self, slot: u8, storage: &mut St) {
+        match project::save(&self.seq, self.clock.bpm_tenths(), slot, storage) {
+            Ok(()) => {
+                self.project = slot;
+                self.project_slots |= 1 << (slot & 63);
+                self.message = Some("Project saved");
+            }
+            Err(_) => self.message = Some("SAVE FAILED - project not stored"),
+        }
+        self.dirty = true;
+    }
+
+    /// Replaces the current project with the one in `slot` (an empty slot
+    /// gives an empty project). Playback continues; sounding notes are released.
+    pub fn load_project<S: MidiOut, St: Storage>(&mut self, slot: u8, storage: &mut St, out: &mut S) -> Result<(), S::Error> {
+        self.release_all_held(out)?;
+        let mut result = Ok(());
+        self.seq.release_notes(|e: NoteEvent| {
+            if result.is_ok() {
+                result = send_note(out, e.output, e.note, 0);
+            }
+        });
+        result?;
+        match project::load(&mut self.seq, slot, storage) {
+            Ok(Some(bpm)) => {
+                if self.clock.source() == ClockSource::Internal {
+                    self.clock.set_bpm_tenths(bpm);
+                }
+                self.project = slot;
+            }
+            Ok(None) => {
+                self.seq.clear();
+                self.project = slot;
+                self.message = Some("Empty slot - new project");
+            }
+            Err(_) => self.message = Some("LOAD FAILED - project is empty"),
+        }
+        if let Some(scene) = self.pending_scene.take() {
+            self.seq.cue_scene(scene as usize);
+        }
+        // The new project may have other track types and lengths.
+        self.lane = [0; TRACKS];
+        self.page = [0; TRACKS];
+        let max = (self.seq.scale.max_position() - 7).max(0) as i16;
+        self.base = [(4 * self.seq.scale.len() as i16).min(max); TRACKS];
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Handles MIDI from the outside world: clock, transport, Song Position
     /// and, on the control channel, Program Change (scene) and control CCs.
     pub fn on_midi_in<S: MidiOut>(&mut self, msg: &MidiMessage<'_>, now_us: u64, out: &mut S) -> Result<(), S::Error> {
@@ -346,10 +493,21 @@ impl App {
                 self.seq.locate(position as u32);
             }
             MidiMessage::ProgramChange { channel, program } if channel == control && (program as usize) < PATTERNS => {
-                self.seq.cue_scene(program as usize);
+                if self.pending_load.is_some() {
+                    // Bank Select + Program Change: the scene applies to the new project.
+                    self.pending_scene = Some(program);
+                } else {
+                    self.seq.cue_scene(program as usize);
+                }
             }
             MidiMessage::ControlChange { channel, controller, value } if channel == control => match controller {
-                CC_BANK_SELECT => self.bank = value,
+                CC_BANK_SELECT => {
+                    self.bank = value;
+                    if value < 64 && value != self.project {
+                        self.pending_load = Some(value);
+                        self.pending_scene = None;
+                    }
+                }
                 c if (CC_TRACK_MUTE..CC_TRACK_MUTE + TRACKS as u8).contains(&c) => {
                     self.seq.tracks[(c - CC_TRACK_MUTE) as usize].muted = value >= 64;
                 }
@@ -505,9 +663,13 @@ impl App {
             Encoder::Swing => {
                 self.seq.swing = (self.seq.swing as i32 + delta).clamp(0, MAX_SWING as i32) as u8;
             }
-            Encoder::Track(i) if self.scale_view => self.edit_scale(i, delta),
-            Encoder::Track(i) if self.any_held() => self.edit_held_steps(i, delta),
-            Encoder::Track(i) => self.edit_track(i, delta),
+            // The eight encoders edit exactly what the display shows above them.
+            Encoder::Track(i) => match self.screen() {
+                Screen::Scale => self.edit_scale(i, delta),
+                Screen::StepEdit => self.edit_held_steps(i, delta),
+                Screen::Track => self.edit_track(i, delta),
+                Screen::Session | Screen::Project => self.dirty = false,
+            },
             Encoder::Master => self.dirty = false,
         }
     }
@@ -630,7 +792,8 @@ impl App {
     /// Advances time: runs the clock and the sequencer, sending notes (and
     /// MIDI clock when master) to `out`. Call as often as possible.
     pub fn poll<S: MidiOut>(&mut self, now_us: u64, out: &mut S) -> Result<(), S::Error> {
-        while self.clock.poll(now_us) {
+        // A due project load must happen before the bar line tick is played.
+        while !self.load_due() && self.clock.poll(now_us) {
             if self.clock.source() == ClockSource::Internal && self.seq.ticks().is_multiple_of(TICKS_PER_MIDI_CLOCK) {
                 out.send(&[MIDI_CLOCK])?;
             }
@@ -740,6 +903,166 @@ impl App {
         }
     }
 
+    /// Which of the display layouts is shown.
+    fn screen(&self) -> Screen {
+        match self.view {
+            View::Project => Screen::Project,
+            View::Session => Screen::Session,
+            View::Note if self.scale_view => Screen::Scale,
+            View::Note if self.any_held() => Screen::StepEdit,
+            View::Note => Screen::Track,
+        }
+    }
+
+    /// Fills the display. The normal track screen uses the plain layout;
+    /// every other screen takes over the whole display and announces itself
+    /// with a title bar on the top line, so the mode is unmistakable.
+    fn render_display(&self, d: &mut Display) {
+        let t = self.track;
+        let track = &self.seq.tracks[t];
+        let scale = self.seq.scale;
+        let bpm = self.clock.bpm_tenths();
+        let play = if self.seq.is_playing() { "PLAY" } else { "STOP" };
+        let sync = if self.clock.source() == ClockSource::External { "EXT" } else { "INT" };
+        let message = self.message.unwrap_or("");
+        let track_cells = |d: &mut Display, line: usize| {
+            for i in 0..TRACKS {
+                let other = &self.seq.tracks[i];
+                let name = match other.kind() {
+                    TrackKind::Drum => "Drum",
+                    TrackKind::Melodic => "Mel",
+                };
+                let text = match (i == t, other.muted) {
+                    (true, false) => fmt_buf!(8, ">{}{}<", name, i + 1),
+                    (true, true) => fmt_buf!(8, ">{}{}<M", name, i + 1),
+                    (false, false) => fmt_buf!(8, " {}{}", name, i + 1),
+                    (false, true) => fmt_buf!(8, " {}{} M", name, i + 1),
+                };
+                d.set_cell(line, i, text.as_str());
+            }
+        };
+        let cells = |d: &mut Display, line: usize, cells: &[(&str, crate::fmt::FmtBuf<8>)]| {
+            for i in 0..8 {
+                let (name, value) = cells.get(i).map_or(("", ""), |(n, v)| (*n, v.as_str()));
+                d.set_cell(line, i, name);
+                d.set_cell(line + 1, i, value);
+            }
+        };
+
+        // Start from a blank display so nothing of another screen is left over.
+        d.clear();
+        match self.screen() {
+            Screen::Track => {
+                let lane = self.lane[t] as usize;
+                let Output::Midi { channel } = track.output;
+                let external = self.clock.source() == ClockSource::External;
+                let mut list = [
+                    ("Length", fmt_buf!(8, "{} st", track.pat().length)),
+                    ("Channel", fmt_buf!(8, "{}", channel + 1)),
+                    ("Clock", fmt_buf!(8, "{}", if external { "External" } else { "Internal" })),
+                    ("", fmt_buf!(8, "")),
+                ];
+                if let PatternData::Drum(p) = &track.pat().data {
+                    list[3] = ("Note", fmt_buf!(8, "{}", p.notes[lane]));
+                }
+                cells(d, 0, &list);
+                let page = self.page[t] as usize;
+                let pages = self.max_page() + 1;
+                let status = if !message.is_empty() {
+                    fmt_buf!(68, "{}", message)
+                } else {
+                    match &track.pat().data {
+                        PatternData::Drum(_) => fmt_buf!(
+                            68, "Sound {}  P{} {}  {}.{} BPM  swing {}  page {}/{}  {}",
+                            lane + 1, track.active() + 1, track.pat().resolution.name(),
+                            bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
+                        ),
+                        PatternData::Melodic(_) => {
+                            let low = scale.pitch_at(self.base[t] as i32).and_then(|p| scale.midi(p)).unwrap_or(0);
+                            fmt_buf!(
+                                68, "{} {} from {}{}  P{} {}  {}.{} BPM  sw {}  pg {}/{}  {}",
+                                NOTE_NAMES[scale.root as usize], scale.kind.name(),
+                                NOTE_NAMES[(low % 12) as usize], low as i32 / 12 - 1,
+                                track.active() + 1, track.pat().resolution.name(),
+                                bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
+                            )
+                        }
+                    }
+                };
+                d.set_line(2, status.as_str());
+                track_cells(d, 3);
+            }
+            Screen::StepEdit => {
+                let held = self.held.iter().flatten();
+                let count = held.clone().count();
+                let Some(first) = held.clone().next() else { return };
+                let title = if count > 1 {
+                    fmt_buf!(40, "STEP EDIT  {} steps", count)
+                } else {
+                    fmt_buf!(40, "STEP EDIT  step {}", first.step + 1)
+                };
+                d.set_title(0, title.as_str());
+                let s = track.pat().step_params(first.lane as usize, first.step as usize);
+                cells(d, 1, &[
+                    ("Velocity", fmt_buf!(8, "{}", s.velocity)),
+                    ("Length", fmt_buf!(8, "{}.{:02} st", s.length / 4, (s.length % 4) * 25)),
+                    ("Nudge", fmt_buf!(8, "{:+} tk", s.nudge)),
+                    ("Chance", fmt_buf!(8, "{}%", s.probability)),
+                ]);
+                d.set_line(3, "Keep holding the step and turn.  Shift = fine steps");
+            }
+            Screen::Scale => {
+                d.set_title(0, "GLOBAL SCALE");
+                cells(d, 1, &[
+                    ("Root", fmt_buf!(8, "{}", NOTE_NAMES[scale.root as usize])),
+                    ("Scale", fmt_buf!(8, "{}", scale.kind.name())),
+                ]);
+                d.set_line(3, "All melodic tracks follow.  Press Scales to close");
+            }
+            Screen::Session => {
+                d.set_title(0, fmt_buf!(40, "SESSION  project {}", self.project + 1).as_str());
+                let info = if !message.is_empty() {
+                    fmt_buf!(68, "{}", message)
+                } else {
+                    fmt_buf!(68, "Pad = pattern   right buttons = scene   {}.{} BPM {}  {}", bpm / 10, bpm % 10, sync, play)
+                };
+                d.set_line(1, info.as_str());
+                // The playing (and waiting) pattern of each track, above its name.
+                for (i, tr) in self.seq.tracks.iter().enumerate() {
+                    let text = match tr.cued() {
+                        Some(next) => fmt_buf!(8, " P{} > P{}", tr.active() + 1, next + 1),
+                        None => fmt_buf!(8, " P{}", tr.active() + 1),
+                    };
+                    d.set_cell(2, i, text.as_str());
+                }
+                track_cells(d, 3);
+            }
+            Screen::Project => {
+                d.set_title(0, "PROJECT");
+                let state = match self.pending_load {
+                    Some(slot) => fmt_buf!(68, "Current project: {}    loading {} at the bar line ...", self.project + 1, slot + 1),
+                    None => fmt_buf!(68, "Current project: {}    {}.{} BPM {}  {}", self.project + 1, bpm / 10, bpm % 10, sync, play),
+                };
+                d.set_line(1, state.as_str());
+                d.set_line(2, if message.is_empty() { "Tap pad = load project     Shift + tap = save here" } else { message });
+                d.set_line(3, "Loading discards unsaved edits.  Press Browse to close");
+            }
+        }
+    }
+
+    fn project_color(&self, pad: Pad) -> Rgb {
+        let slot = (7 - pad.y) * 8 + pad.x;
+        if self.pending_load == Some(slot) {
+            Rgb::WHITE
+        } else if slot == self.project {
+            Rgb::GREEN
+        } else if self.project_slots & (1 << slot) != 0 {
+            Rgb::BLUE
+        } else {
+            Rgb::DARK_GREY
+        }
+    }
+
     fn session_color(&self, pad: Pad) -> Rgb {
         let (track, pattern) = (&self.seq.tracks[pad.x as usize], 7 - pad.y as usize);
         if track.cued() == Some(pattern) {
@@ -758,13 +1081,15 @@ impl App {
         let t = self.track;
         let track = &self.seq.tracks[t];
         let kind = track.kind();
-        let lane = self.lane[t] as usize;
         let page = self.page[t] as usize;
         let position = self.seq.position(t);
-        let scale = self.seq.scale;
 
         for pad in Pad::all() {
-            let color = if self.session_view { self.session_color(pad) } else { self.pad_color(pad, track, position) };
+            let color = match self.view {
+                View::Note => self.pad_color(pad, track, position),
+                View::Session => self.session_color(pad),
+                View::Project => self.project_color(pad),
+            };
             push.set_pad(pad, color)?;
         }
 
@@ -777,10 +1102,14 @@ impl App {
         push.set_button(Button::Delete, on_if(self.delete_held))?;
         push.set_button(Button::Accent, on_if(self.accent))?;
         push.set_button(Button::Scales, on_if(self.scale_view))?;
-        push.set_button(Button::Session, on_if(self.session_view))?;
-        push.set_button(Button::Duplicate, if self.session_view { on_if(self.duplicate_held) } else { MonoLed::Off })?;
+        let session = self.view == View::Session;
+        push.set_button(Button::Session, on_if(session))?;
+        push.set_button(Button::Browse, on_if(self.view == View::Project))?;
+        push.set_button(Button::Duplicate, if session { on_if(self.duplicate_held) } else { MonoLed::Off })?;
         for i in 0..8usize {
-            let led = if self.session_view {
+            let led = if self.view == View::Project {
+                BiLed::Off
+            } else if session {
                 // Scene i = pattern i on every track.
                 if self.seq.tracks.iter().any(|tr| tr.cued() == Some(i)) {
                     BiLed::on(BiColor::Yellow)
@@ -804,85 +1133,21 @@ impl App {
         for i in 0..TRACKS {
             let other = &self.seq.tracks[i];
             let color = kind_color(other.kind());
-            push.set_button_rgb(Button::Lower(i as u8), if i == t { color } else { color.dimmer() })?;
-            let led = if other.muted { BiLed::dim(BiColor::Red) } else { BiLed::on(BiColor::Green) };
-            push.set_button_bi(Button::Upper(i as u8), led)?;
-        }
-
-        // Lines 0/1: what the eight encoders edit right now, and the values.
-        let d = &mut push.display;
-        let mut cells: [(&str, crate::fmt::FmtBuf<8>); 8] = core::array::from_fn(|_| ("", fmt_buf!(8, "")));
-        let first_held = self.held.iter().flatten().next();
-        if self.scale_view {
-            cells[0] = ("Root", fmt_buf!(8, "{}", NOTE_NAMES[scale.root as usize]));
-            cells[1] = ("Scale", fmt_buf!(8, "{}", scale.kind.name()));
-        } else if let Some(held) = first_held {
-            let s = track.pat().step_params(held.lane as usize, held.step as usize);
-            cells[0] = ("Velocity", fmt_buf!(8, "{}", s.velocity));
-            cells[1] = ("Length", fmt_buf!(8, "{}.{:02} st", s.length / 4, (s.length % 4) * 25));
-            cells[2] = ("Nudge", fmt_buf!(8, "{:+} tk", s.nudge));
-            cells[3] = ("Chance", fmt_buf!(8, "{}%", s.probability));
-        } else {
-            let Output::Midi { channel } = track.output;
-            let external = self.clock.source() == ClockSource::External;
-            cells[0] = ("Length", fmt_buf!(8, "{} st", track.pat().length));
-            cells[1] = ("Channel", fmt_buf!(8, "{}", channel + 1));
-            cells[2] = ("Clock", fmt_buf!(8, "{}", if external { "External" } else { "Internal" }));
-            if let PatternData::Drum(p) = &track.pat().data {
-                cells[3] = ("Note", fmt_buf!(8, "{}", p.notes[lane]));
-            }
-        }
-        for (i, (name, value)) in cells.iter().enumerate() {
-            d.set_cell(0, i, name);
-            d.set_cell(1, i, value.as_str());
-        }
-
-        // Line 2: status.
-        let bpm = self.clock.bpm_tenths();
-        let pages = self.max_page() + 1;
-        let play = if self.seq.is_playing() { "PLAY" } else { "STOP" };
-        let status = if let Some(held) = first_held {
-            fmt_buf!(68, "Editing step {}   hold + turn encoders 1-4", held.step + 1)
-        } else if self.scale_view {
-            fmt_buf!(68, "Global scale: {} {}   (Scales to close)", NOTE_NAMES[scale.root as usize], scale.kind.name())
-        } else if self.session_view {
-            fmt_buf!(68, "Session: pads = patterns (top = 1), right buttons = scenes   {}", play)
-        } else {
-            match &track.pat().data {
-                PatternData::Drum(_) => fmt_buf!(
-                    68, "Sound {}  P{} {}  {}.{} BPM  swing {}  page {}/{}  {}",
-                    lane + 1, track.active() + 1, track.pat().resolution.name(),
-                    bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
-                ),
-                PatternData::Melodic(_) => {
-                    let low = scale.pitch_at(self.base[t] as i32).and_then(|p| scale.midi(p)).unwrap_or(0);
-                    fmt_buf!(
-                        68, "{} {} from {}{}  P{} {}  {}.{} BPM  sw {}  pg {}/{}  {}",
-                        NOTE_NAMES[scale.root as usize], scale.kind.name(),
-                        NOTE_NAMES[(low % 12) as usize], low as i32 / 12 - 1,
-                        track.active() + 1, track.pat().resolution.name(),
-                        bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
-                    )
-                }
-            }
-        };
-        d.set_line(2, status.as_str());
-
-        // Line 3: the tracks, above their select buttons.
-        for i in 0..TRACKS {
-            let other = &self.seq.tracks[i];
-            let name = match other.kind() {
-                TrackKind::Drum => "Drum",
-                TrackKind::Melodic => "Mel",
+            // The track buttons belong to the track names on the bottom display
+            // line; the project screen has none, so they are dark and inactive.
+            let (select, mute) = if self.view == View::Project {
+                (Rgb::OFF, BiLed::Off)
+            } else {
+                (
+                    if i == t { color } else { color.dimmer() },
+                    if other.muted { BiLed::dim(BiColor::Red) } else { BiLed::on(BiColor::Green) },
+                )
             };
-            let text = match (i == t, other.muted) {
-                (true, false) => fmt_buf!(8, ">{}{}<", name, i + 1),
-                (true, true) => fmt_buf!(8, ">{}{}<M", name, i + 1),
-                (false, false) => fmt_buf!(8, " {}{}", name, i + 1),
-                (false, true) => fmt_buf!(8, " {}{} M", name, i + 1),
-            };
-            d.set_cell(3, i, text.as_str());
+            push.set_button_rgb(Button::Lower(i as u8), select)?;
+            push.set_button_bi(Button::Upper(i as u8), mute)?;
         }
+
+        self.render_display(&mut push.display);
         push.flush_display()
     }
 }
@@ -1191,6 +1456,112 @@ mod tests {
         let label = |cc| scene_resolution(match Button::from_cc(cc) { Some(Button::Scene(i)) => i as usize, _ => 9 });
         assert_eq!(label(43), Resolution::ThirtySecondTriplet);
         assert_eq!(label(36), Resolution::Quarter);
+    }
+
+    #[test]
+    fn projects_save_load_and_switch_on_the_bar_line() {
+        use crate::seq::project::tests::MemStorage;
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        let mut storage = MemStorage::default();
+        let mut push = Push::new(Capture::default());
+        let serve = |app: &mut App, storage: &mut MemStorage, out: &mut Capture| {
+            while let Some(request) = app.take_request() {
+                match request {
+                    Request::SaveProject(slot) => app.save_project(slot, storage),
+                    Request::LoadProject(slot) => app.load_project(slot, storage, out).unwrap(),
+                }
+            }
+        };
+
+        // Project A: one step on track 1; save it into slot 3 (Shift + pad).
+        tap(&mut app, &mut out, 0, 7, 100);
+        button(&mut app, &mut out, Button::Browse);
+        app.on_push_event(PushEvent::ButtonPressed(Button::Shift), &mut out).unwrap();
+        tap(&mut app, &mut out, 2, 7, 100);
+        app.on_push_event(PushEvent::ButtonReleased(Button::Shift), &mut out).unwrap();
+        serve(&mut app, &mut storage, &mut out);
+        assert_eq!(app.project(), 2);
+        assert!(storage.slots.contains_key(&2));
+        app.render(&mut push).unwrap();
+
+        // Tap an empty slot while stopped: an empty project, immediately.
+        tap(&mut app, &mut out, 0, 7, 100);
+        serve(&mut app, &mut storage, &mut out);
+        assert_eq!(app.project(), 0);
+        assert!(drum_step(&app, 0, 0, 0).is_empty());
+        button(&mut app, &mut out, Button::Browse);
+
+        // While playing, Bank Select + Program Change (as the Drop sends them)
+        // load project 3 and its scene 2 exactly on the next bar line.
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 700_000);
+        serve(&mut app, &mut storage, &mut out);
+        app.on_midi_in(&MidiMessage::ControlChange { channel: 15, controller: 0, value: 2 }, 0, &mut out).unwrap();
+        app.on_midi_in(&MidiMessage::ProgramChange { channel: 15, program: 1 }, 0, &mut out).unwrap();
+        assert_eq!(app.take_request(), None, "not before the bar line");
+        assert_eq!(app.project(), 0);
+        run(&mut app, &mut out, 700_500, 2_500_000);
+        assert!(app.seq.ticks() <= crate::seq::TICKS_PER_BAR, "playback waits at the bar line for the load");
+        serve(&mut app, &mut storage, &mut out);
+        assert_eq!(app.project(), 2);
+        assert!(app.seq.is_playing());
+        assert!(app.seq.tracks.iter().all(|t| t.active() == 1), "scene 2 of the new project");
+        app.seq.cue_scene(0);
+        assert_eq!(drum_step(&app, 0, 0, 0).velocity, 100, "project A is back");
+        app.render(&mut push).unwrap();
+
+        // Storage failures are reported, not fatal.
+        storage.fail = true;
+        app.save_project(5, &mut storage);
+        assert_eq!(app.project(), 2);
+        assert_eq!(app.message, Some("SAVE FAILED - project not stored"));
+    }
+
+    #[test]
+    fn each_mode_has_its_own_screen_with_a_title_bar() {
+        use crate::push::display::glyph::FULL_BLOCK;
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        let text = |app: &App, line: usize| {
+            let mut d = Display::new();
+            app.render_display(&mut d);
+            String::from_utf8_lossy(d.line(line)).replace(FULL_BLOCK as char, "#")
+        };
+        // Normal screen: encoder parameters, no title bar.
+        assert!(text(&app, 0).starts_with("Length   Channel"));
+        assert!(text(&app, 3).starts_with(">Drum1<"));
+
+        button(&mut app, &mut out, Button::Browse);
+        assert!(text(&app, 0).starts_with("####") && text(&app, 0).contains(" PROJECT "));
+        for line in 1..4 {
+            assert!(!text(&app, line).contains("Length") && !text(&app, line).contains("Drum1"));
+        }
+        // Encoders and track buttons do nothing here.
+        turn(&mut app, &mut out, 0, 5);
+        button(&mut app, &mut out, Button::Lower(3));
+        assert_eq!((app.seq.tracks[0].pat().length, app.selected_track()), (32, 0));
+        button(&mut app, &mut out, Button::Browse);
+
+        button(&mut app, &mut out, Button::Session);
+        assert!(text(&app, 0).contains(" SESSION  project 1 "));
+        assert!(text(&app, 2).starts_with(" P1"));
+        turn(&mut app, &mut out, 0, 5);
+        assert_eq!(app.seq.tracks[0].pat().length, 32);
+        button(&mut app, &mut out, Button::Session);
+
+        button(&mut app, &mut out, Button::Scales);
+        assert!(text(&app, 0).contains(" GLOBAL SCALE "));
+        assert!(text(&app, 1).starts_with("Root     Scale"));
+        assert!(text(&app, 2).starts_with("C        Minor"));
+        button(&mut app, &mut out, Button::Scales);
+
+        down(&mut app, &mut out, 0, 7, 100);
+        assert!(text(&app, 0).contains(" STEP EDIT  step 1 "));
+        assert!(text(&app, 1).starts_with("Velocity Length"));
+        up(&mut app, &mut out, 0, 7);
+        // Back on the normal screen nothing of a title bar is left.
+        assert!(!text(&app, 0).contains('#'));
     }
 
     #[test]

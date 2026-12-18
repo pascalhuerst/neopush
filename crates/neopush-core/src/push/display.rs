@@ -29,7 +29,10 @@ pub mod glyph {
 #[derive(Clone)]
 pub struct Display {
     lines: [[u8; LINE_LEN]; LINES],
-    dirty: [bool; LINES],
+    /// What the device shows, as far as we know.
+    sent: [[u8; LINE_LEN]; LINES],
+    /// Lines that must be sent regardless (device state unknown).
+    force: [bool; LINES],
 }
 
 impl Default for Display {
@@ -41,7 +44,7 @@ impl Default for Display {
 impl Display {
     /// A blank display with every line marked dirty.
     pub const fn new() -> Self {
-        Self { lines: [[b' '; LINE_LEN]; LINES], dirty: [true; LINES] }
+        Self { lines: [[b' '; LINE_LEN]; LINES], sent: [[b' '; LINE_LEN]; LINES], force: [true; LINES] }
     }
 
     pub fn line(&self, line: usize) -> &[u8; LINE_LEN] {
@@ -55,11 +58,7 @@ impl Display {
         }
         for (i, &b) in bytes.iter().enumerate() {
             let Some(slot) = self.lines[line].get_mut(col + i) else { break };
-            let c = if b < 0x80 { b } else { b'?' };
-            if *slot != c {
-                *slot = c;
-                self.dirty[line] = true;
-            }
+            *slot = if b < 0x80 { b } else { b'?' };
         }
     }
 
@@ -72,7 +71,7 @@ impl Display {
     }
 
     /// Writes `text` into `len` columns starting at `col`, padded with
-    /// spaces and truncated. Only marks the line dirty if something changed.
+    /// spaces and truncated.
     pub fn write_padded(&mut self, line: usize, col: usize, len: usize, text: &str) {
         let mut chars = text.chars();
         for i in 0..len {
@@ -83,6 +82,20 @@ impl Display {
             };
             self.write_bytes(line, col + i, &[c]);
         }
+    }
+
+    /// Writes a title bar: the whole line filled with solid blocks, the text
+    /// centred in it. Used to announce a mode that takes over the display.
+    pub fn set_title(&mut self, line: usize, text: &str) {
+        let mut bar = [glyph::FULL_BLOCK; LINE_LEN];
+        let len = text.chars().count().min(LINE_LEN - 4);
+        let start = (LINE_LEN - len) / 2;
+        bar[start - 1] = b' ';
+        bar[start + len] = b' ';
+        for (slot, ch) in bar[start..start + len].iter_mut().zip(text.chars()) {
+            *slot = if ch.is_ascii() { ch as u8 } else { b'?' };
+        }
+        self.write_bytes(line, 0, &bar);
     }
 
     /// Replaces a whole line, padding with spaces.
@@ -109,14 +122,18 @@ impl Display {
         }
     }
 
+    /// True if the line differs from what was last sent. A line that is
+    /// rewritten with the same content, in whatever order, is not dirty.
     pub fn is_dirty(&self, line: usize) -> bool {
-        self.dirty[line]
+        self.force[line] || self.lines[line] != self.sent[line]
     }
+    /// Records that the line as it is now has been sent.
     pub fn mark_clean(&mut self, line: usize) {
-        self.dirty[line] = false;
+        self.sent[line] = self.lines[line];
+        self.force[line] = false;
     }
     pub fn mark_all_dirty(&mut self) {
-        self.dirty = [true; LINES];
+        self.force = [true; LINES];
     }
 }
 
@@ -138,6 +155,19 @@ mod tests {
         d.set_line(0, "");
         d.set_cell(1, 0, "");
         assert!(!d.is_dirty(1) && !d.is_dirty(0), "unchanged text must not mark dirty");
+    }
+
+    #[test]
+    fn title_bar() {
+        let mut d = Display::new();
+        d.set_title(0, "PROJECT");
+        let line = d.line(0);
+        assert_eq!(&line[29..38], b" PROJECT ");
+        assert!(line[..29].iter().chain(&line[38..]).all(|&c| c == glyph::FULL_BLOCK));
+        d.mark_clean(0);
+        d.set_line(0, "");
+        d.set_title(0, "PROJECT");
+        assert!(!d.is_dirty(0), "an unchanged title is not sent again");
     }
 
     #[test]
