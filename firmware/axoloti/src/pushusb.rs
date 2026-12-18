@@ -21,6 +21,15 @@ pub const USER_CABLE: u8 = 1;
 /// Largest bulk packet on a full speed bus.
 const MAX_PACKET: usize = 64;
 
+/// Bytes per OUT transfer: one event packet short of a full bulk packet.
+///
+/// A transfer that exactly fills its last packet makes Embassy's MIDI class
+/// append a zero length packet. USB MIDI is a stream and needs no such
+/// terminator (Linux never sends one). Suspected, not yet proven, to be why
+/// the Push 1 stopped accepting data after two full transfers; staying
+/// below the packet size avoids the empty packet either way.
+const MAX_OUT: usize = MAX_PACKET - PACKET_LEN;
+
 /// Traffic counters for the console, since there is no other way to look
 /// inside. Read and reset them with [`Stats::take`].
 pub struct Stats {
@@ -99,9 +108,9 @@ where
 
     let out = async {
         let mut encoder = Encoder::new(cable);
-        // 3 MIDI bytes make at most one packet: 48 bytes fill one bulk packet.
-        let mut bytes = [0u8; MAX_PACKET / PACKET_LEN * 3];
-        let mut packets = [0u8; MAX_PACKET];
+        // 3 MIDI bytes make at most one event packet.
+        let mut bytes = [0u8; MAX_OUT / PACKET_LEN * 3];
+        let mut packets = [0u8; MAX_OUT];
         loop {
             let n = to_dev.read(&mut bytes).await;
             let mut len = 0;
