@@ -36,8 +36,10 @@ impl<T: MidiOut> Push<T> {
         let value = color.value();
         let slot = &mut self.pads[pad.index() as usize];
         if *slot != value {
-            *slot = value;
+            // Shadow only what really went out: a transport with a bounded
+            // queue may refuse, and then the next call has to try again.
             self.out.send(&command::pad_led(pad, value))?;
+            *slot = value;
         }
         Ok(())
     }
@@ -47,8 +49,8 @@ impl<T: MidiOut> Push<T> {
         let cc = button.cc();
         let slot = &mut self.cc_leds[cc as usize];
         if *slot != value {
-            *slot = value;
             self.out.send(&command::button_led(cc, value))?;
+            *slot = value;
         }
         Ok(())
     }

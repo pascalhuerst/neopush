@@ -162,10 +162,20 @@ Next steps
 
 ## Milestone 3 — embedded target
 
-- [ ] Spike: pure-Rust USB host MIDI with the Push on an STM32 (go/no-go for the Axoloti board)
-- [ ] Choose platform and framework (proposal: Embassy), board support crate
-- [ ] HAL implementation: USB host MIDI, DIN MIDI, timer tick, later CV/gate
-- [ ] Firmware binary reusing `neopush-core` unchanged
+Platform: Axoloti Core, pure Rust on Embassy. Strategy, pin map and the
+hardware checklist per stage are in `docs/AXOLOTI.md`.
+
+- [x] Study the board (clock, USB host, DIN MIDI, SDRAM, SD card)
+- [x] Framework chosen: Embassy at a pinned git revision, flashing via ROM DFU
+- [x] Firmware crate `firmware/axoloti` with board support and HAL bridges (builds)
+- [x] Stage 1 `board-test` confirmed on the board (LEDs, console, DIN MIDI)
+- [x] Stage 2 `push-test` confirmed: Push on the USB host port (go/no-go: go)
+- [x] Bootloader with swap + rollback, install verified
+- [ ] Update without the button and rollback confirmed on the board
+- [ ] Stage 3: SDRAM, sequencer state placed in it
+- [ ] Stage 4: firmware binary running `neopush-core::app` unchanged
+- [ ] Stage 5: projects on the SD card
+- [ ] Later: CV / gate outputs
 
 ## Open questions for the owner
 

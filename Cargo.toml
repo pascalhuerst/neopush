@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/neopush-core", "crates/neopush-hal-linux", "tools/pushtest", "apps/neopush"]
+# Firmware crates target microcontrollers and are their own workspaces.
+exclude = ["firmware"]
 
 [workspace.package]
 version = "0.1.0"

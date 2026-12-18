@@ -1,0 +1,6 @@
+# The pinned Embassy revision needs Rust 1.100. This only applies inside
+# firmware/axoloti; the rest of the repository builds with any recent stable.
+[toolchain]
+channel = "1.100"
+components = ["llvm-tools"]
+targets = ["thumbv7em-none-eabihf"]
