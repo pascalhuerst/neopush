@@ -57,6 +57,7 @@ fn main() -> Result {
     let mut parser = MidiParser::<256>::new();
     let mut synth_parser = MidiParser::<64>::new();
     app.set_project_slots(storage.slots());
+    app.load_settings(&mut storage);
     let mut buf = [0u8; 256];
     let start = Instant::now();
 
@@ -86,6 +87,7 @@ fn main() -> Result {
             match request {
                 Request::SaveProject(slot) => app.save_project(slot, &mut storage),
                 Request::LoadProject(slot) => app.load_project(slot, &mut storage, &mut synth_out)?,
+                Request::SaveSettings => app.save_settings(&mut storage),
             }
             // A load happens on the bar line; play on from there right away.
             app.poll(now_us, &mut synth_out)?;

@@ -28,6 +28,39 @@ pub const MAX_SWING: u8 = (TICKS_PER_STEP / 2) as u8;
 /// at finer resolutions.
 pub const MAX_NUDGE: i8 = (TICKS_PER_STEP / 2) as i8 - 1;
 
+/// When a pattern, scene or project change takes effect while playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quantize {
+    /// At the next bar line (4/4).
+    Bar,
+    /// At the next quarter note.
+    Beat,
+    /// At once; the new pattern starts from its first step.
+    Instant,
+}
+
+impl Quantize {
+    pub const ALL: [Quantize; 3] = [Quantize::Bar, Quantize::Beat, Quantize::Instant];
+
+    pub const fn ticks(self) -> u32 {
+        match self {
+            Quantize::Bar => TICKS_PER_BAR,
+            Quantize::Beat => PPQN,
+            Quantize::Instant => 1,
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Quantize::Bar => "Bar",
+            Quantize::Beat => "Beat",
+            Quantize::Instant => "Instant",
+        }
+    }
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&q| q == self).unwrap_or(0)
+    }
+}
+
 /// How long one step of a pattern is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolution {
@@ -355,6 +388,20 @@ impl Track {
             PatternData::Melodic(_) => TrackKind::Melodic,
         }
     }
+    /// Changes the track type. Only possible while every pattern of the
+    /// track is empty, because the pattern data is type specific.
+    pub fn set_kind(&mut self, kind: TrackKind) -> bool {
+        if self.patterns.iter().any(|p| !p.is_empty()) {
+            return false;
+        }
+        for pattern in self.patterns.iter_mut() {
+            let (length, resolution) = (pattern.length, pattern.resolution);
+            *pattern = Pattern::new(kind);
+            pattern.length = length;
+            pattern.resolution = resolution;
+        }
+        true
+    }
     /// Index of the active pattern.
     pub fn active(&self) -> usize {
         self.active as usize
@@ -414,6 +461,8 @@ pub struct Sequencer {
     pub scale: Scale,
     /// Delay of every second step in ticks, `0..=MAX_SWING`.
     pub swing: u8,
+    /// When pattern changes apply. A device setting, not part of the project.
+    pub quantize: Quantize,
     playing: bool,
     tick: u32,
     rng: u32,
@@ -438,6 +487,7 @@ impl Sequencer {
             ],
             scale: DEFAULT_SCALE,
             swing: 0,
+            quantize: Quantize::Bar,
             playing: false,
             tick: 0,
             rng: 0x2545_F491,
@@ -478,7 +528,10 @@ impl Sequencer {
     /// begun (so a change sent exactly on the bar line is not a bar late).
     pub fn cue(&mut self, track: usize, pattern: usize) {
         let pattern = pattern.min(PATTERNS - 1) as u8;
-        let into_bar = self.tick % TICKS_PER_BAR;
+        let quantum = self.quantize.ticks();
+        let into = self.tick % quantum;
+        // A change arriving this soon after the line still counts for it.
+        let grace = TICKS_PER_STEP.min(quantum / 4);
         let track = &mut self.tracks[track];
         if !self.playing {
             track.active = pattern;
@@ -486,10 +539,10 @@ impl Sequencer {
             track.origin = 0;
         } else if pattern == track.active {
             track.cued = None;
-        } else if self.tick > 0 && into_bar <= TICKS_PER_STEP {
+        } else if self.tick > 0 && into <= grace {
             track.active = pattern;
             track.cued = None;
-            track.origin = self.tick - into_bar;
+            track.origin = self.tick - into;
         } else {
             track.cued = Some(pattern);
         }
@@ -560,7 +613,7 @@ impl Sequencer {
 
         for (t, track) in self.tracks.iter_mut().enumerate() {
             let t = t as u8;
-            if let (Some(next), true) = (track.cued, self.tick.is_multiple_of(TICKS_PER_BAR)) {
+            if let (Some(next), true) = (track.cued, self.tick.is_multiple_of(self.quantize.ticks())) {
                 track.active = next;
                 track.cued = None;
                 track.origin = self.tick;
@@ -766,6 +819,26 @@ mod tests {
         seq.cue_scene(0);
         assert_eq!(seq.tracks[0].active(), 0);
         assert_eq!(seq.position(0), Some(0));
+    }
+
+    #[test]
+    fn quantize_setting_and_track_type() {
+        let mut seq = Sequencer::new();
+        seq.start();
+        run(&mut seq, 130);
+        seq.quantize = Quantize::Beat;
+        seq.cue(0, 2);
+        assert_eq!(seq.tracks[0].cued(), Some(2));
+        run(&mut seq, 96 * 2 - 130 + 1);
+        assert_eq!(seq.tracks[0].active(), 2, "switched on the next quarter note");
+        seq.quantize = Quantize::Instant;
+        seq.cue(0, 5);
+        assert_eq!(seq.tracks[0].active(), 5);
+
+        assert!(seq.tracks[0].set_kind(TrackKind::Melodic));
+        assert_eq!(seq.tracks[0].kind(), TrackKind::Melodic);
+        melodic(&mut seq, 0).step_mut(0).add(Pitch::new(4, 0), 100);
+        assert!(!seq.tracks[0].set_kind(TrackKind::Drum), "a track with notes keeps its type");
     }
 
     #[test]

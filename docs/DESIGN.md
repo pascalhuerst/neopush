@@ -212,8 +212,20 @@ Project view (Browse button)
 | Control | Function |
 |---|---|
 | Pads | 64 project slots, slot 1 top left. Green = current, blue = saved project, white = about to load, grey = empty |
-| Tap | Load that project (at the next bar line while playing). An empty slot gives an empty project. **Unsaved edits of the current project are lost** |
+| Tap | Load that project (at the next bar line while playing). An empty slot gives an empty project. If the current project has unsaved edits the title shows it, the first tap only warns, and a second tap on the same pad loads. A Bank Select from outside always loads |
 | Shift + tap | Save the current project into that slot; it becomes the current slot |
+
+Setup screen (Device button)
+
+| Control | Function |
+|---|---|
+| Encoder 1 | Control channel 1–16 for Program Change, Bank Select and control CCs |
+| Encoder 2 | Switch: when pattern, scene and project changes apply — Bar, Beat or Instant |
+| Lower display buttons | Track type drum ↔ melodic. Only for a track whose patterns are all empty |
+
+Control channel and switch timing are device settings: saved when the setup
+screen is left (`settings.nps` next to the projects) and restored at start.
+Track types belong to the project.
 
 A project is everything the sequencer holds: scale and root, swing, tempo,
 and the eight tracks with type, MIDI channel, mutes and all patterns. Tempo
@@ -250,17 +262,15 @@ highest degree and are not shown on the grid.
 
 ### Next (*proposal*, in rough order)
 
-1. Project handling polish: confirm before a load discards unsaved edits,
-   project names, copy.
-2. A setup page: control channel, switch quantisation, track types.
-3. More external control: CCs for density, swing, transpose.
-4. Generative track type, T-1 inspired: encoders shape a pattern instead of
+1. Project names and copy.
+2. More external control: CCs for density, swing, transpose.
+3. Generative track type, T-1 inspired: encoders shape a pattern instead of
    placing notes — steps, pulses (euclidean), rotation, density, pitch
    range, contour, repeats, randomness with a lockable seed. The pad grid
    shows the result live as a piano roll; pads then edit or remove single
    notes ("generate, then strip away"); "freeze" turns the result into an
    ordinary editable pattern.
-5. Undo, ratchets, parameter (CC) lanes.
+4. Undo, ratchets, parameter (CC) lanes.
 
 ## Companion to the Neuzeit Drop (*proposal*)
 

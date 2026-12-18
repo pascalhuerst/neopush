@@ -1,4 +1,5 @@
-//! Project storage as files in a directory: `project-01.npp` … `project-64.npp`.
+//! Project storage as files in a directory: `project-01.npp` … `project-64.npp`,
+//! plus `settings.nps` for the device settings.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -34,6 +35,9 @@ impl FileStorage {
     }
 
     fn path(&self, slot: u8) -> PathBuf {
+        if slot == neopush_core::app::SETTINGS_SLOT {
+            return self.dir.join("settings.nps");
+        }
         self.dir.join(format!("project-{:02}.npp", slot as u32 + 1))
     }
 

@@ -132,10 +132,20 @@ To verify on hardware (new in this round)
 - [ ] Loading while playing switches on the bar line without a hiccup
 - [ ] Drop: a snapshot with "Prog + Bank" switches project and scene
 
+- [x] One display screen per mode with a title bar
+- [x] Unsaved-edits guard on project load
+- [x] Setup screen (Device): control channel, switch timing, track types; device settings persisted
+
+To verify on hardware (new in this round)
+- [ ] Title bars show solid blocks; no leftovers when switching screens
+- [ ] Browse after an edit: title shows "unsaved edits", first tap warns, second tap loads
+- [ ] Device: encoders 1/2 change control channel and switch timing; lower buttons flip empty tracks between Drum and Melodic
+- [ ] Settings survive a restart of `neopush`
+
 Next steps
-- [ ] Setup page (control channel, quantisation, track types per project)
-- [ ] Guard against losing unsaved edits; mark modified parameters on the display
 - [ ] Generative track type (see DESIGN.md)
+- [ ] Mark modified parameters on the display
+- [ ] More CCs for the Drop (density, swing, transpose)
 - [ ] Undo
 
 ## Milestone 3 — embedded target
