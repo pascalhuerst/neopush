@@ -10,7 +10,7 @@
 #
 # update   The board runs neopush firmware (16c0:0442 with a DFU interface).
 #          The image is sent to the running firmware, which stores it and
-#          resets; the bootloader swaps it in (both LEDs on for some seconds).
+#          resets; the bootloader swaps it in (green LED on for some seconds).
 #          No button. If the new firmware does not stay up for 5 seconds the
 #          bootloader brings the previous one back at the next reset.
 #
@@ -58,7 +58,7 @@ update)
     # The board resets as soon as it has the image, so dfu-util may report
     # an error for the final status request. The download itself must succeed.
     dfu-util -d "$APP_ID" -D "target/$bin.bin" || echo "(an error after 'Download done' is expected: the board has reset)"
-    echo "The bootloader now swaps the firmware in: both LEDs on, about 10 to 20 seconds."
+    echo "The bootloader now swaps the firmware in: green LED on, about 10 to 20 seconds."
     ;;
 install)
     echo "== first-time installation through the ROM bootloader"

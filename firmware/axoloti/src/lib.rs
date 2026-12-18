@@ -27,3 +27,14 @@ fn panic(info: &PanicInfo) -> ! {
         cortex_m::asm::wfi();
     }
 }
+
+/// A crash below the level of a panic (bad memory access and the like):
+/// both LEDs on, solid, until the watchdog resets the board.
+#[cortex_m_rt::exception]
+unsafe fn HardFault(_frame: &cortex_m_rt::ExceptionFrame) -> ! {
+    embassy_stm32::pac::GPIOC.bsrr().write(|w| w.set_bs(6, true));
+    embassy_stm32::pac::GPIOG.bsrr().write(|w| w.set_bs(6, true));
+    loop {
+        cortex_m::asm::nop();
+    }
+}

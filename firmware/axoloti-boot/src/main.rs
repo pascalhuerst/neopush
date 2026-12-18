@@ -10,9 +10,13 @@
 //! Swapping is resumable: progress is recorded in the state partition, so
 //! losing power in the middle continues where it stopped.
 //!
-//! Both LEDs are lit while the bootloader runs. Normally that is a blink too
-//! short to see; during a swap it lasts several seconds (flash sectors are
-//! 128 K and slow to erase).
+//! LEDs (there is no other way for a bootloader to talk here):
+//! - green on: the bootloader is working. Normally too short to see; a swap
+//!   takes several seconds (flash sectors are 128 K and slow to erase).
+//! - red blinking N times, pause, repeat: the bootloader failed at stage N
+//!   (1 start-up, 2 flash driver, 3 partition table, 4 swap / state, 5 about
+//!   to start the firmware). It stays there instead of resetting in a loop.
+//! - red and green alternating: the bootloader itself crashed (hard fault).
 //!
 //! No USB here on purpose: updates are received by the running firmware, and
 //! the chip's ROM bootloader (hold S1 at power-up) remains as the way out if
@@ -21,43 +25,101 @@
 #![no_main]
 
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use cortex_m_rt::{entry, exception};
 use embassy_boot_stm32::{BootLoader, BootLoaderConfig};
-use embassy_stm32::flash::{Flash, FLASH_BASE};
+use embassy_stm32::flash::Flash;
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_sync::blocking_mutex::Mutex;
 
+/// How far `main` got, for the blink code.
+static STAGE: AtomicU8 = AtomicU8::new(1);
+
+const GREEN: (embassy_stm32::pac::gpio::Gpio, usize) = (embassy_stm32::pac::GPIOG, 6);
+const RED: (embassy_stm32::pac::gpio::Gpio, usize) = (embassy_stm32::pac::GPIOC, 6);
+
+fn led(led: (embassy_stm32::pac::gpio::Gpio, usize), on: bool) {
+    led.0.bsrr().write(|w| if on { w.set_bs(led.1, true) } else { w.set_br(led.1, true) });
+}
+
+/// Roughly `ms` milliseconds on the 16 MHz clock the bootloader runs on.
+fn pause(ms: u32) {
+    cortex_m::asm::delay(ms * 16_000);
+}
+
 #[entry]
 fn main() -> ! {
+    // The ROM bootloader can start us ("leave" after flashing) with its own
+    // interrupts still enabled and its vector table still selected. Take the
+    // machine into a known state before anything else.
+    cortex_m::interrupt::disable();
+    {
+        let mut core = unsafe { cortex_m::Peripherals::steal() };
+        core.SYST.disable_counter();
+        core.SYST.disable_interrupt();
+        unsafe {
+            for i in 0..8 {
+                core.NVIC.icer[i].write(0xFFFF_FFFF);
+                core.NVIC.icpr[i].write(0xFFFF_FFFF);
+            }
+            core.SCB.vtor.write(embassy_stm32::flash::FLASH_BASE as u32);
+            cortex_m::interrupt::enable();
+        }
+    }
+
     let p = embassy_stm32::init(Default::default());
 
-    // Left lit on purpose; the firmware takes the pins over when it starts.
+    // Left configured on purpose; the firmware takes the pins over.
     core::mem::forget(Output::new(p.PG6, Level::High, Speed::Low));
-    core::mem::forget(Output::new(p.PC6, Level::High, Speed::Low));
+    core::mem::forget(Output::new(p.PC6, Level::Low, Speed::Low));
 
+    STAGE.store(2, Ordering::Relaxed);
     let flash = Mutex::new(RefCell::new(Flash::new_blocking(p.FLASH, Default::default())));
+    STAGE.store(3, Ordering::Relaxed);
     let config = BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
     let active_offset = config.active.offset();
+    STAGE.store(4, Ordering::Relaxed);
     let bl = BootLoader::prepare::<_, _, _, 4096>(config);
+    STAGE.store(5, Ordering::Relaxed);
 
-    unsafe { bl.load(FLASH_BASE as u32 + active_offset) }
+    led(GREEN, false);
+    unsafe { bl.load(embassy_stm32::flash::FLASH_BASE as u32 + active_offset) }
 }
 
 #[no_mangle]
 #[cfg_attr(target_os = "none", link_section = ".HardFault.user")]
 unsafe extern "C" fn HardFault() {
-    cortex_m::peripheral::SCB::sys_reset();
+    loop {
+        led(GREEN, true);
+        led(RED, false);
+        pause(150);
+        led(GREEN, false);
+        led(RED, true);
+        pause(150);
+    }
 }
 
 #[exception]
 unsafe fn DefaultHandler(_: i16) -> ! {
+    // An interrupt nobody asked for: start over from a clean reset.
     cortex_m::peripheral::SCB::sys_reset();
 }
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
-    // A failed flash operation ends up here. Resetting retries the swap,
-    // which resumes from the recorded progress.
-    cortex_m::peripheral::SCB::sys_reset();
+    // Stay here and say where it happened. Resetting instead would retry
+    // forever at full speed, which looks like two dim LEDs and tells nothing.
+    cortex_m::interrupt::disable();
+    let stage = STAGE.load(Ordering::Relaxed);
+    led(GREEN, false);
+    loop {
+        for _ in 0..stage {
+            led(RED, true);
+            pause(200);
+            led(RED, false);
+            pause(300);
+        }
+        pause(1500);
+    }
 }

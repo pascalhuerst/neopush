@@ -131,7 +131,7 @@ How an update goes:
 1. `./flash.sh <binary>` sends the image with `dfu-util` to the **running**
    firmware (USB DFU interface next to the console, `firmware/axoloti/src/update.rs`).
 2. The firmware writes it to the DFU partition, marks it pending and resets.
-3. The bootloader swaps DFU and ACTIVE (both LEDs on, 10 to 20 s) and starts
+3. The bootloader swaps DFU and ACTIVE (green LED on, 10 to 20 s) and starts
    the new firmware, which is now on probation.
 4. After 5 s of uptime with the USB task alive the firmware marks itself
    good. A reset before that, for any reason (crash, panic, the 8 s watchdog
@@ -147,6 +147,16 @@ and `embassy-usb-dfu`; images are not signed.
 
 "Good" deliberately means "can still take the next update". A firmware that
 is confirmed and then turns out to be musically wrong can simply be replaced.
+
+What the LEDs say:
+
+| LEDs | Meaning |
+|---|---|
+| green on, steady, for seconds | bootloader is swapping firmware |
+| red blinks N times, pause, repeats | bootloader failed at stage N (1 start-up, 2 flash driver, 3 partition table, 4 swap/state, 5 starting the firmware) |
+| red and green alternate quickly | bootloader crashed (hard fault) |
+| red on, green as the firmware left it | firmware panicked; the watchdog resets it within 8 s |
+| both on, steady | firmware crashed (hard fault); the watchdog resets it within 8 s |
 
 The safety net below all of this is the chip's ROM bootloader, which cannot
 be erased: unplug, hold **S1**, plug in the micro USB cable, release
