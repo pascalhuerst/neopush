@@ -145,3 +145,31 @@ where
         Either::First(e) | Either::Second(e) => Stopped::Transfer(e),
     }
 }
+
+/// Dumps the host controller's registers to the log: the raw material for
+/// debugging a stuck transfer without a probe. Read-only, safe at any time.
+pub fn log_host_registers() {
+    let r = embassy_stm32::pac::USB_OTG_HS;
+    log::info!(
+        "otg: gintsts {:08x} gintmsk {:08x} hprt {:08x} hfnum {:08x} hnptxsts {:08x} haint {:08x} haintmsk {:08x} grxfsiz {:08x} hnptxfsiz {:08x}",
+        r.gintsts().read().0,
+        r.gintmsk().read().0,
+        r.hprt().read().0,
+        r.hfnum().read().0,
+        r.hnptxsts().read().0,
+        r.haint().read().0,
+        r.haintmsk().read().0,
+        r.grxfsiz().read().0,
+        r.hnptxfsiz().read().0,
+    );
+    for ch in 0..4 {
+        log::info!(
+            "otg ch{}: hcchar {:08x} hcint {:08x} hcintmsk {:08x} hctsiz {:08x}",
+            ch,
+            r.hcchar(ch).read().0,
+            r.hcint(ch).read().0,
+            r.hcintmsk(ch).read().0,
+            r.hctsiz(ch).read().0,
+        );
+    }
+}

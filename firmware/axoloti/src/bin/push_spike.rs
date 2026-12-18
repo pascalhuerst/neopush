@@ -127,6 +127,11 @@ async fn ui_task() -> ! {
             }
             if ms.is_multiple_of(1000) {
                 let r = USB_STATS.take();
+                if r.bytes_out == 0 && !TO_PUSH.is_empty() {
+                    // Output is stuck: show the controller state, twice per
+                    // second apart so changing fields stand out.
+                    pushusb::log_host_registers();
+                }
                 log::info!(
                     "push usb/s: out {} B in {} transfers, worst {} us; in {} B; queued {} B; refused {}",
                     r.bytes_out,
