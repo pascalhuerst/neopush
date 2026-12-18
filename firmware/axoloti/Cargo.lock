@@ -589,6 +589,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-boot-stm32",
+ "embassy-embedded-hal",
  "embassy-executor",
  "embassy-futures",
  "embassy-stm32",

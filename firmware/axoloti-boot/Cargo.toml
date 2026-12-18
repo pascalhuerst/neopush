@@ -15,6 +15,7 @@ cortex-m = { version = "0.7", features = ["inline-asm", "critical-section-single
 cortex-m-rt = "0.7"
 embassy-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["stm32f427zg", "single-bank", "unstable-pac"] }
 embassy-boot-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3" }
+embassy-embedded-hal = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3" }
 embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3" }
 
 [profile.release]

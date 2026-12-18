@@ -29,9 +29,17 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use cortex_m_rt::{entry, exception};
 use embassy_boot_stm32::{BootLoader, BootLoaderConfig};
+use embassy_embedded_hal::flash::partition::BlockingPartition;
 use embassy_stm32::flash::Flash;
 use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::blocking_mutex::Mutex;
+
+// Flash layout; keep in sync with memory.x and ../axoloti/src/update.rs.
+const ACTIVE_START: u32 = 0x0802_0000; // also the start of flash region 3
+const ACTIVE_SIZE: u32 = 384 * 1024;
+const DFU_SIZE: u32 = 512 * 1024;
+const STATE_SIZE: u32 = 64 * 1024; // all of flash region 2
 
 /// How far `main` got, for the blink code.
 static STAGE: AtomicU8 = AtomicU8::new(1);
@@ -75,16 +83,25 @@ fn main() -> ! {
     core::mem::forget(Output::new(p.PC6, Level::Low, Speed::Low));
 
     STAGE.store(2, Ordering::Relaxed);
-    let flash = Mutex::new(RefCell::new(Flash::new_blocking(p.FLASH, Default::default())));
+    // The chip's flash comes as three regions with different sector sizes.
+    // A partition must be aligned to the sector size of its region, so the
+    // state partition (the one 64 K sector) is addressed through region 2 and
+    // the two firmware partitions (128 K sectors) through region 3.
+    let regions = Flash::new_blocking(p.FLASH, Default::default()).into_blocking_regions();
+    let state_flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(regions.bank1_region2));
+    let firmware_flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(regions.bank1_region3));
     STAGE.store(3, Ordering::Relaxed);
-    let config = BootLoaderConfig::from_linkerfile_blocking(&flash, &flash, &flash);
-    let active_offset = config.active.offset();
+    let config = BootLoaderConfig {
+        active: BlockingPartition::new(&firmware_flash, 0, ACTIVE_SIZE),
+        dfu: BlockingPartition::new(&firmware_flash, ACTIVE_SIZE, DFU_SIZE),
+        state: BlockingPartition::new(&state_flash, 0, STATE_SIZE),
+    };
     STAGE.store(4, Ordering::Relaxed);
     let bl = BootLoader::prepare::<_, _, _, 4096>(config);
     STAGE.store(5, Ordering::Relaxed);
 
     led(GREEN, false);
-    unsafe { bl.load(embassy_stm32::flash::FLASH_BASE as u32 + active_offset) }
+    unsafe { bl.load(ACTIVE_START) }
 }
 
 #[no_mangle]

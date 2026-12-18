@@ -16,6 +16,7 @@
 use core::cell::RefCell;
 
 use embassy_boot_stm32::{AlignedBuffer, BlockingFirmwareState, BlockingFirmwareUpdater, FirmwareUpdaterConfig, State};
+use embassy_embedded_hal::flash::partition::BlockingPartition;
 use embassy_futures::join::join3;
 use embassy_stm32::flash::{Flash, WRITE_SIZE};
 use embassy_stm32::peripherals::{FLASH, IWDG, USB_OTG_FS};
@@ -46,6 +47,11 @@ pub const CONFIRM_AFTER: Duration = Duration::from_secs(5);
 /// 128 K flash sector while receiving an update (up to about 2 s).
 pub const WATCHDOG: Duration = Duration::from_secs(8);
 
+// Flash layout; keep in sync with memory.x and ../axoloti-boot/src/main.rs.
+const ACTIVE_SIZE: u32 = 384 * 1024;
+const DFU_SIZE: u32 = 512 * 1024;
+const STATE_SIZE: u32 = 64 * 1024;
+
 /// Size of one DFU download block.
 const BLOCK: usize = 4096;
 
@@ -63,20 +69,22 @@ pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, watchdog: Peri<
     let mut watchdog = IndependentWatchdog::new(watchdog, WATCHDOG.as_micros() as u32);
     watchdog.unleash();
 
-    let flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(Flash::new_blocking(flash, Default::default())));
+    // Partitions as in the bootloader: state is all of flash region 2 (one
+    // 64 K sector), the DFU partition follows ACTIVE in region 3.
+    let regions = Flash::new_blocking(flash, Default::default()).into_blocking_regions();
+    let state_flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(regions.bank1_region2));
+    let firmware_flash = Mutex::<NoopRawMutex, _>::new(RefCell::new(regions.bank1_region3));
+    let partitions = || FirmwareUpdaterConfig {
+        dfu: BlockingPartition::new(&firmware_flash, ACTIVE_SIZE, DFU_SIZE),
+        state: BlockingPartition::new(&state_flash, 0, STATE_SIZE),
+    };
 
     let mut magic = AlignedBuffer([0; WRITE_SIZE]);
-    let updater = BlockingFirmwareUpdater::new(
-        FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash),
-        &mut magic.0,
-    );
+    let updater = BlockingFirmwareUpdater::new(partitions(), &mut magic.0);
     let mut dfu_state = new_state(updater, DfuAttributes::CAN_DOWNLOAD, SystemReset);
 
     let mut confirm_magic = AlignedBuffer([0; WRITE_SIZE]);
-    let mut boot_state = BlockingFirmwareState::from_config(
-        FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash),
-        &mut confirm_magic.0,
-    );
+    let mut boot_state = BlockingFirmwareState::from_config(partitions(), &mut confirm_magic.0);
 
     let mut config = embassy_usb::Config::new(USB_ID.0, USB_ID.1);
     config.manufacturer = Some("neopush");
