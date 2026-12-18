@@ -8,6 +8,7 @@
 pub mod board;
 pub mod bridge;
 pub mod din;
+pub mod pushusb;
 pub mod usblog;
 
 use core::panic::PanicInfo;

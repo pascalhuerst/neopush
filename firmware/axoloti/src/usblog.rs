@@ -11,5 +11,5 @@ pub type LogDriver = Driver<'static, USB_OTG_FS>;
 /// Runs the logger forever. Spawn it first so early messages are kept
 /// (they are buffered until the laptop opens the port).
 pub async fn run(driver: LogDriver) -> ! {
-    embassy_usb_logger::run!(4096, log::LevelFilter::Debug, driver);
+    embassy_usb_logger::run!(4096, log::LevelFilter::Info, driver);
 }
