@@ -8,34 +8,58 @@ use crate::clock::{Clock, ClockSource, Transport, MIDI_CLOCK, MIDI_START, MIDI_S
 use crate::fmt_buf;
 use crate::hal::MidiOut;
 use crate::push::{BiColor, BiLed, Button, Encoder, MonoLed, Pad, Push, PushEvent, Rgb};
-use crate::seq::{NoteEvent, Output, Sequencer, LANES, MAX_STEPS, MAX_SWING, TRACKS};
+use crate::scale::{Pitch, Scale, ScaleKind, NOTE_NAMES};
+use crate::seq::{
+    DrumPattern, NoteEvent, Output, Pattern, Sequencer, Step, Track, TrackKind, LANES, MAX_STEPS,
+    MAX_SWING, TRACKS,
+};
 
-/// Steps shown at once on the upper four pad rows.
-pub const STEPS_PER_PAGE: usize = 32;
-pub const PAGES: usize = MAX_STEPS / STEPS_PER_PAGE;
+/// Steps shown at once on a drum track (upper four pad rows).
+pub const DRUM_STEPS_PER_PAGE: usize = 32;
+/// Steps shown at once on a melodic track (one per pad column).
+pub const MELODIC_STEPS_PER_PAGE: usize = 8;
+/// Page pads on a drum track.
+const DRUM_PAGE_PADS: usize = MAX_STEPS / DRUM_STEPS_PER_PAGE;
+/// Steps that can be held for editing at the same time.
+const MAX_HELD: usize = 8;
 
-/// What a pad does in the drum sequencer layout.
+/// Colour identifying a track type.
+pub const fn kind_color(kind: TrackKind) -> Rgb {
+    match kind {
+        TrackKind::Drum => Rgb::AMBER,
+        TrackKind::Melodic => Rgb::CYAN,
+    }
+}
+
+/// What a pad does, depending on the type of the selected track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PadRole {
-    /// Step `0..32` within the visible page (top-left pad is step 0).
-    Step(usize),
-    /// Drum sound `0..16` (bottom-left 4x4, bottom-left pad is lane 0).
+    /// Drum: step `0..32` within the visible page (top-left pad is step 0).
+    DrumStep(usize),
+    /// Drum: sound `0..16` (bottom-left 4x4, bottom-left pad is sound 0).
     Lane(usize),
-    /// Page selector (top row of the bottom-right 4x4).
+    /// Drum: page selector (top row of the bottom-right 4x4).
     Page(usize),
+    /// Melodic: column = step within the page, row = pitch above the view base.
+    Cell { column: usize, row: usize },
     Unused,
 }
 
-fn pad_role(pad: Pad) -> PadRole {
+fn pad_role(kind: TrackKind, pad: Pad) -> PadRole {
     let (x, y) = (pad.x as usize, pad.y as usize);
-    if y >= 4 {
-        PadRole::Step((7 - y) * 8 + x)
-    } else if x < 4 {
-        PadRole::Lane(y * 4 + x)
-    } else if y == 3 && x - 4 < PAGES {
-        PadRole::Page(x - 4)
-    } else {
-        PadRole::Unused
+    match kind {
+        TrackKind::Melodic => PadRole::Cell { column: x, row: y },
+        TrackKind::Drum if y >= 4 => PadRole::DrumStep((7 - y) * 8 + x),
+        TrackKind::Drum if x < 4 => PadRole::Lane(y * 4 + x),
+        TrackKind::Drum if y == 3 && x - 4 < DRUM_PAGE_PADS => PadRole::Page(x - 4),
+        TrackKind::Drum => PadRole::Unused,
+    }
+}
+
+fn steps_per_page(kind: TrackKind) -> usize {
+    match kind {
+        TrackKind::Drum => DRUM_STEPS_PER_PAGE,
+        TrackKind::Melodic => MELODIC_STEPS_PER_PAGE,
     }
 }
 
@@ -48,16 +72,37 @@ fn send_note<S: MidiOut>(out: &mut S, output: Output, note: u8, velocity: u8) ->
     }
 }
 
+/// A step pad that is currently held down.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    pad: Pad,
+    step: u16,
+    /// Drum: the sound. Melodic: unused.
+    lane: u8,
+    /// Melodic: the pitch of the pad.
+    pitch: Pitch,
+    /// The note was already there when the pad went down (a tap removes it).
+    existed: bool,
+    /// An encoder was turned while held (so releasing must not remove it).
+    edited: bool,
+    /// A note was auditioned on press and needs its note off on release.
+    audition: Option<u8>,
+}
+
 pub struct App {
     pub seq: Sequencer,
     pub clock: Clock,
     track: usize,
     lane: [u8; TRACKS],
     page: [u8; TRACKS],
+    /// Melodic: scale position of the bottom pad row.
+    base: [i16; TRACKS],
+    held: [Option<Held>; MAX_HELD],
     shift: bool,
     mute_held: bool,
     delete_held: bool,
     accent: bool,
+    scale_view: bool,
     dirty: bool,
 }
 
@@ -69,16 +114,22 @@ impl Default for App {
 
 impl App {
     pub const fn new() -> Self {
+        let seq = Sequencer::new();
+        // Bottom row starts at the root in octave 4 (C3 = MIDI 48 for a C root).
+        let base = 4 * seq.scale.len() as i16;
         Self {
-            seq: Sequencer::new(),
+            seq,
             clock: Clock::new(),
             track: 0,
             lane: [0; TRACKS],
             page: [0; TRACKS],
+            base: [base; TRACKS],
+            held: [None; MAX_HELD],
             shift: false,
             mute_held: false,
             delete_held: false,
             accent: false,
+            scale_view: false,
             dirty: true,
         }
     }
@@ -92,6 +143,38 @@ impl App {
         core::mem::replace(&mut self.dirty, false)
     }
 
+    fn kind(&self) -> TrackKind {
+        self.seq.tracks[self.track].kind()
+    }
+
+    fn any_held(&self) -> bool {
+        self.held.iter().any(|h| h.is_some())
+    }
+
+    fn select_track<S: MidiOut>(&mut self, track: usize, out: &mut S) -> Result<(), S::Error> {
+        if track != self.track {
+            self.release_all_held(out)?;
+            self.track = track;
+        }
+        Ok(())
+    }
+
+    /// Drops all held steps without applying tap-to-remove.
+    fn release_all_held<S: MidiOut>(&mut self, out: &mut S) -> Result<(), S::Error> {
+        let output = self.seq.tracks[self.track].output;
+        for held in self.held.iter_mut().filter_map(|h| h.take()) {
+            if let Some(note) = held.audition {
+                send_note(out, output, note, 0)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn max_page(&self) -> usize {
+        let track = &self.seq.tracks[self.track];
+        (track.length as usize - 1) / steps_per_page(track.kind())
+    }
+
     /// Handles a control event from the Push. `out` is the instrument output.
     pub fn on_push_event<S: MidiOut>(&mut self, event: PushEvent, out: &mut S) -> Result<(), S::Error> {
         self.dirty = true;
@@ -102,9 +185,20 @@ impl App {
                 Button::Mute => self.mute_held = true,
                 Button::Delete => self.delete_held = true,
                 Button::Accent => self.accent = !self.accent,
-                Button::Left => self.track = self.track.saturating_sub(1),
-                Button::Right => self.track = (self.track + 1).min(TRACKS - 1),
-                Button::Lower(i) => self.track = i as usize,
+                Button::Scales => self.scale_view = !self.scale_view,
+                Button::Left => {
+                    self.release_all_held(out)?;
+                    self.page[self.track] = self.page[self.track].saturating_sub(1);
+                }
+                Button::Right => {
+                    self.release_all_held(out)?;
+                    self.page[self.track] = (self.page[self.track] as usize + 1).min(self.max_page()) as u8;
+                }
+                Button::Up => self.scroll_pitch(1, out)?,
+                Button::Down => self.scroll_pitch(-1, out)?,
+                Button::OctaveUp => self.scroll_octave(1, out)?,
+                Button::OctaveDown => self.scroll_octave(-1, out)?,
+                Button::Lower(i) => self.select_track(i as usize, out)?,
                 Button::Upper(i) => {
                     let track = &mut self.seq.tracks[i as usize];
                     track.muted = !track.muted;
@@ -118,73 +212,145 @@ impl App {
                 _ => self.dirty = false,
             },
             PushEvent::PadPressed { pad, velocity } => self.pad_pressed(pad, velocity, out)?,
-            PushEvent::PadReleased { pad } => {
-                if let PadRole::Lane(lane) = pad_role(pad) {
-                    let track = &self.seq.tracks[self.track];
-                    send_note(out, track.output, track.notes[lane], 0)?;
-                }
-            }
-            PushEvent::EncoderTurned { encoder, delta } => self.encoder_turned(encoder, delta),
+            PushEvent::PadReleased { pad } => self.pad_released(pad, out)?,
+            PushEvent::EncoderTurned { encoder, delta } => self.encoder_turned(encoder, delta as i32),
             _ => self.dirty = false,
         }
         Ok(())
     }
 
-    fn pad_pressed<S: MidiOut>(&mut self, pad: Pad, velocity: u8, out: &mut S) -> Result<(), S::Error> {
-        let t = self.track;
-        let track = &mut self.seq.tracks[t];
-        match pad_role(pad) {
-            PadRole::Step(i) => {
-                let step = self.page[t] as usize * STEPS_PER_PAGE + i;
-                let lane = self.lane[t] as usize;
-                if step < track.length as usize {
-                    let new = match track.step(lane, step) {
-                        0 if self.accent => 127,
-                        0 => velocity,
-                        _ => 0,
-                    };
-                    track.set_step(lane, step, new);
-                }
-            }
-            PadRole::Lane(lane) => {
-                if self.delete_held {
-                    track.clear_lane(lane);
-                } else if self.mute_held {
-                    track.toggle_lane_mute(lane);
-                } else {
-                    self.lane[t] = lane as u8;
-                    // Audition the sound; the note off follows on release.
-                    send_note(out, track.output, track.notes[lane], velocity)?;
-                }
-            }
-            PadRole::Page(page) => {
-                if self.shift {
-                    track.set_length(((page + 1) * STEPS_PER_PAGE) as u16);
-                }
-                self.page[t] = page as u8;
-            }
-            PadRole::Unused => {}
+    fn scroll_octave<S: MidiOut>(&mut self, direction: i16, out: &mut S) -> Result<(), S::Error> {
+        let amount = if self.shift { 1 } else { self.seq.scale.len() as i16 };
+        self.scroll_pitch(direction * amount, out)
+    }
+
+    fn scroll_pitch<S: MidiOut>(&mut self, amount: i16, out: &mut S) -> Result<(), S::Error> {
+        if self.kind() == TrackKind::Melodic {
+            self.release_all_held(out)?;
+            let max = (self.seq.scale.max_position() - 7).max(0) as i16;
+            let base = &mut self.base[self.track];
+            *base = (*base + amount).clamp(0, max);
         }
         Ok(())
     }
 
-    fn encoder_turned(&mut self, encoder: Encoder, delta: i8) {
-        let track = &mut self.seq.tracks[self.track];
-        let delta = delta as i32;
-        match encoder {
-            Encoder::Track(0) => track.set_length((track.length as i32 + delta).clamp(1, MAX_STEPS as i32) as u16),
-            Encoder::Track(1) => {
-                let Output::Midi { channel } = track.output;
-                track.output = Output::Midi { channel: (channel as i32 + delta).clamp(0, 15) as u8 };
+    /// Remembers a held step pad. Returns false if too many are held already.
+    fn hold(&mut self, held: Held) -> bool {
+        match self.held.iter_mut().find(|h| h.is_none()) {
+            Some(slot) => {
+                *slot = Some(held);
+                true
             }
-            Encoder::Track(2) => {
-                let playing = self.seq.is_playing();
-                self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
-                if playing && !self.clock.is_running() {
-                    // Source changed while playing: sounding notes end via their gates.
-                    self.seq.stop(|_| {});
+            None => false,
+        }
+    }
+
+    fn pad_pressed<S: MidiOut>(&mut self, pad: Pad, velocity: u8, out: &mut S) -> Result<(), S::Error> {
+        let t = self.track;
+        let velocity = if self.accent { 127 } else { velocity.max(1) };
+        let page = self.page[t] as usize;
+        let scale = self.seq.scale;
+        let track = &mut self.seq.tracks[t];
+        let length = track.length as usize;
+        let output = track.output;
+        let mut held = Held { pad, step: 0, lane: 0, pitch: Pitch::NONE, existed: false, edited: false, audition: None };
+
+        match (pad_role(track.kind(), pad), &mut track.pattern) {
+            (PadRole::DrumStep(i), Pattern::Drum(pattern)) => {
+                let step = page * DRUM_STEPS_PER_PAGE + i;
+                if step >= length {
+                    return Ok(());
+                }
+                let lane = self.lane[t] as usize;
+                let slot = pattern.step_mut(lane, step);
+                held.existed = !slot.is_empty();
+                if !held.existed {
+                    *slot = Step::new(velocity, DrumPattern::DEFAULT_LENGTH);
+                }
+                held.step = step as u16;
+                held.lane = lane as u8;
+                if !self.hold(held) && held.existed {
+                    // Too many pads held to track this one: act as a plain tap.
+                    *self.seq.tracks[t].step_params_mut(lane, step) = Step::EMPTY;
                 }
             }
+            (PadRole::Lane(lane), Pattern::Drum(pattern)) => {
+                if self.delete_held {
+                    pattern.clear_lane(lane);
+                } else if self.mute_held {
+                    pattern.toggle_lane_mute(lane);
+                } else {
+                    self.lane[t] = lane as u8;
+                    // Audition the sound; the note off follows on release.
+                    send_note(out, output, pattern.notes[lane], velocity)?;
+                }
+            }
+            (PadRole::Page(p), _) => {
+                if self.shift {
+                    track.set_length(((p + 1) * DRUM_STEPS_PER_PAGE) as i32);
+                }
+                if p * DRUM_STEPS_PER_PAGE < track.length as usize {
+                    self.page[t] = p as u8;
+                }
+            }
+            (PadRole::Cell { column, row }, Pattern::Melodic(pattern)) => {
+                let step = page * MELODIC_STEPS_PER_PAGE + column;
+                let Some(pitch) = scale.pitch_at(self.base[t] as i32 + row as i32) else { return Ok(()) };
+                if step >= length {
+                    return Ok(());
+                }
+                let slot = pattern.step_mut(step);
+                held.existed = slot.has(pitch);
+                if !held.existed {
+                    if !slot.add(pitch, velocity) {
+                        return Ok(()); // step already holds four notes
+                    }
+                    held.audition = scale.midi(pitch);
+                }
+                held.step = step as u16;
+                held.pitch = pitch;
+                if let Some(note) = held.audition {
+                    send_note(out, output, note, velocity)?;
+                }
+                if !self.hold(held) {
+                    if let Some(note) = held.audition {
+                        send_note(out, output, note, 0)?;
+                    }
+                    if held.existed {
+                        if let Pattern::Melodic(p) = &mut self.seq.tracks[t].pattern {
+                            p.step_mut(step).remove(pitch);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn pad_released<S: MidiOut>(&mut self, pad: Pad, out: &mut S) -> Result<(), S::Error> {
+        let track = &mut self.seq.tracks[self.track];
+        let output = track.output;
+        if let Some(slot) = self.held.iter_mut().find(|h| h.is_some_and(|h| h.pad == pad)) {
+            let Some(held) = slot.take() else { return Ok(()) };
+            if let Some(note) = held.audition {
+                send_note(out, output, note, 0)?;
+            }
+            // A tap on an existing note removes it; a hold-and-edit keeps it.
+            if held.existed && !held.edited {
+                match &mut track.pattern {
+                    Pattern::Drum(p) => *p.step_mut(held.lane as usize, held.step as usize) = Step::EMPTY,
+                    Pattern::Melodic(p) => p.step_mut(held.step as usize).remove(held.pitch),
+                }
+            }
+        } else if let (PadRole::Lane(lane), Pattern::Drum(p)) = (pad_role(track.kind(), pad), &track.pattern) {
+            send_note(out, output, p.notes[lane], 0)?;
+        }
+        Ok(())
+    }
+
+    fn encoder_turned(&mut self, encoder: Encoder, delta: i32) {
+        match encoder {
             Encoder::Tempo => {
                 if self.clock.source() == ClockSource::Internal {
                     let step = if self.shift { 1 } else { 10 };
@@ -194,6 +360,74 @@ impl App {
             }
             Encoder::Swing => {
                 self.seq.swing = (self.seq.swing as i32 + delta).clamp(0, MAX_SWING as i32) as u8;
+            }
+            Encoder::Track(i) if self.scale_view => self.edit_scale(i, delta),
+            Encoder::Track(i) if self.any_held() => self.edit_held_steps(i, delta),
+            Encoder::Track(i) => self.edit_track(i, delta),
+            Encoder::Master => self.dirty = false,
+        }
+    }
+
+    fn edit_scale(&mut self, encoder: u8, delta: i32) {
+        let old = self.seq.scale;
+        let new = match encoder {
+            0 => Scale::new((old.root as i32 + delta).rem_euclid(12) as u8, old.kind),
+            1 => {
+                let index = (old.kind.index() as i32 + delta).clamp(0, ScaleKind::ALL.len() as i32 - 1);
+                Scale::new(old.root, ScaleKind::ALL[index as usize])
+            }
+            _ => return,
+        };
+        if new.len() != old.len() {
+            // Keep every track's view in the same octave.
+            let max = (new.max_position() - 7).max(0) as i16;
+            for base in self.base.iter_mut() {
+                *base = ((*base / old.len() as i16) * new.len() as i16).clamp(0, max);
+            }
+        }
+        self.seq.scale = new;
+    }
+
+    fn edit_held_steps(&mut self, encoder: u8, delta: i32) {
+        let track = &mut self.seq.tracks[self.track];
+        for held in self.held.iter_mut().flatten() {
+            let step = track.step_params_mut(held.lane as usize, held.step as usize);
+            match encoder {
+                0 => step.set_velocity(step.velocity as i32 + delta),
+                1 => step.set_length(step.length as i32 + delta),
+                2 => step.set_nudge(step.nudge as i32 + delta),
+                3 => step.set_probability(step.probability as i32 + delta),
+                _ => return,
+            }
+            held.edited = true;
+        }
+    }
+
+    fn edit_track(&mut self, encoder: u8, delta: i32) {
+        let track = &mut self.seq.tracks[self.track];
+        match encoder {
+            0 => {
+                track.set_length(track.length as i32 + delta);
+                let max_page = (track.length as usize - 1) / steps_per_page(track.kind());
+                self.page[self.track] = (self.page[self.track] as usize).min(max_page) as u8;
+            }
+            1 => {
+                let Output::Midi { channel } = track.output;
+                track.output = Output::Midi { channel: (channel as i32 + delta).clamp(0, 15) as u8 };
+            }
+            2 => {
+                let playing = self.seq.is_playing();
+                self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
+                if playing && !self.clock.is_running() {
+                    // Source changed while playing: the transport stops.
+                    self.seq.stop(|_| {});
+                }
+            }
+            3 => {
+                if let Pattern::Drum(p) = &mut track.pattern {
+                    let note = &mut p.notes[self.lane[self.track] as usize];
+                    *note = (*note as i32 + delta).clamp(0, 127) as u8;
+                }
             }
             _ => self.dirty = false,
         }
@@ -222,6 +456,19 @@ impl App {
             }
         });
         result
+    }
+
+    /// Stops playback (if master) and releases every note. For shutdown.
+    pub fn panic_stop<S: MidiOut>(&mut self, out: &mut S) -> Result<(), S::Error> {
+        self.release_all_held(out)?;
+        let was_master_playing = self.seq.is_playing() && self.clock.source() == ClockSource::Internal;
+        self.clock.stop();
+        self.stop_notes(out)?;
+        if was_master_playing {
+            out.send(&[MIDI_STOP])?;
+        }
+        self.dirty = true;
+        Ok(())
     }
 
     /// Feeds a MIDI realtime byte received from the outside (clock sync).
@@ -260,114 +507,197 @@ impl App {
         Ok(())
     }
 
+    fn is_held(&self, pad: Pad) -> bool {
+        self.held.iter().flatten().any(|h| h.pad == pad)
+    }
+
+    fn pad_color(&self, pad: Pad, track: &Track, position: Option<usize>) -> Rgb {
+        let t = self.track;
+        let page = self.page[t] as usize;
+        let length = track.length as usize;
+        let note_color = |velocity: u8| {
+            if velocity >= 100 {
+                Rgb::BLUE
+            } else if velocity >= 50 {
+                Rgb::BLUE.dim()
+            } else {
+                Rgb::BLUE.dimmer()
+            }
+        };
+        match (pad_role(track.kind(), pad), &track.pattern) {
+            (PadRole::DrumStep(i), Pattern::Drum(p)) => {
+                let step = page * DRUM_STEPS_PER_PAGE + i;
+                if step >= length {
+                    return Rgb::OFF;
+                }
+                let s = p.step(self.lane[t] as usize, step);
+                if self.is_held(pad) {
+                    Rgb::WHITE
+                } else if position == Some(step) {
+                    if s.is_empty() { Rgb::GREEN } else { Rgb::WHITE }
+                } else if !s.is_empty() {
+                    note_color(s.velocity)
+                } else if step.is_multiple_of(4) {
+                    Rgb::GREY // beat marker
+                } else {
+                    Rgb::DARK_GREY
+                }
+            }
+            (PadRole::Lane(l), Pattern::Drum(p)) => {
+                if track.is_sounding(p.notes[l]) {
+                    Rgb::GREEN
+                } else if l == self.lane[t] as usize {
+                    Rgb::SKY
+                } else if p.is_lane_muted(l) {
+                    Rgb::RED.dim()
+                } else if p.lane_has_steps(l, length) {
+                    Rgb::AMBER
+                } else {
+                    Rgb::AMBER.dimmer()
+                }
+            }
+            (PadRole::Page(pg), _) => {
+                if position.is_some_and(|s| s / DRUM_STEPS_PER_PAGE == pg) {
+                    Rgb::GREEN
+                } else if pg == page {
+                    Rgb::WHITE
+                } else if pg * DRUM_STEPS_PER_PAGE < length {
+                    Rgb::GREY
+                } else {
+                    Rgb::DARK_GREY
+                }
+            }
+            (PadRole::Cell { column, row }, Pattern::Melodic(p)) => {
+                let step = page * MELODIC_STEPS_PER_PAGE + column;
+                let Some(pitch) = self.seq.scale.pitch_at(self.base[t] as i32 + row as i32) else {
+                    return Rgb::OFF;
+                };
+                if step >= length {
+                    return Rgb::OFF;
+                }
+                let s = p.step(step);
+                let has = s.has(pitch);
+                if self.is_held(pad) {
+                    Rgb::WHITE
+                } else if position == Some(step) {
+                    if has { Rgb::WHITE } else { Rgb::GREEN.dimmer() }
+                } else if has {
+                    note_color(s.step.velocity)
+                } else if pitch.degree() == 0 {
+                    Rgb::CYAN.dimmer() // root rows
+                } else if column.is_multiple_of(4) {
+                    Rgb::GREY
+                } else {
+                    Rgb::DARK_GREY
+                }
+            }
+            _ => Rgb::OFF,
+        }
+    }
+
     /// Draws the complete UI. The driver only transmits what changed.
     pub fn render<T: MidiOut>(&self, push: &mut Push<T>) -> Result<(), T::Error> {
         let t = self.track;
         let track = &self.seq.tracks[t];
+        let kind = track.kind();
         let lane = self.lane[t] as usize;
         let page = self.page[t] as usize;
         let position = self.seq.position(t);
+        let scale = self.seq.scale;
 
         for pad in Pad::all() {
-            let color = match pad_role(pad) {
-                PadRole::Step(i) => {
-                    let step = page * STEPS_PER_PAGE + i;
-                    let velocity = track.step(lane, step);
-                    if step >= track.length as usize {
-                        Rgb::OFF
-                    } else if position == Some(step) {
-                        if velocity > 0 { Rgb::WHITE } else { Rgb::GREEN }
-                    } else if velocity >= 100 {
-                        Rgb::BLUE
-                    } else if velocity >= 50 {
-                        Rgb::BLUE.dim()
-                    } else if velocity > 0 {
-                        Rgb::BLUE.dimmer()
-                    } else if step.is_multiple_of(4) {
-                        Rgb::GREY // beat marker
-                    } else {
-                        Rgb::DARK_GREY
-                    }
-                }
-                PadRole::Lane(l) => {
-                    if track.lane_is_sounding(l) {
-                        Rgb::GREEN
-                    } else if l == lane {
-                        Rgb::SKY
-                    } else if track.is_lane_muted(l) {
-                        Rgb::AMBER
-                    } else if track.lane_has_steps(l) {
-                        Rgb::YELLOW
-                    } else {
-                        Rgb::YELLOW.dimmer()
-                    }
-                }
-                PadRole::Page(p) => {
-                    if position.is_some_and(|s| s / STEPS_PER_PAGE == p) {
-                        Rgb::GREEN
-                    } else if p == page {
-                        Rgb::WHITE
-                    } else if p * STEPS_PER_PAGE < track.length as usize {
-                        Rgb::GREY
-                    } else {
-                        Rgb::DARK_GREY
-                    }
-                }
-                PadRole::Unused => Rgb::OFF,
-            };
-            push.set_pad(pad, color)?;
+            push.set_pad(pad, self.pad_color(pad, track, position))?;
         }
 
         let on_if = |on: bool| if on { MonoLed::ON } else { MonoLed::DIM };
+        let dim_if = |on: bool| if on { MonoLed::DIM } else { MonoLed::Off };
+        let melodic = kind == TrackKind::Melodic;
         push.set_button(Button::Play, on_if(self.seq.is_playing()))?;
         push.set_button(Button::Shift, on_if(self.shift))?;
         push.set_button(Button::Mute, on_if(self.mute_held))?;
         push.set_button(Button::Delete, on_if(self.delete_held))?;
         push.set_button(Button::Accent, on_if(self.accent))?;
-        push.set_button(Button::Left, if t > 0 { MonoLed::DIM } else { MonoLed::Off })?;
-        push.set_button(Button::Right, if t < TRACKS - 1 { MonoLed::DIM } else { MonoLed::Off })?;
+        push.set_button(Button::Scales, on_if(self.scale_view))?;
+        push.set_button(Button::Left, dim_if(page > 0))?;
+        push.set_button(Button::Right, dim_if(page < self.max_page()))?;
+        for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
+            push.set_button(button, dim_if(melodic))?;
+        }
         for i in 0..TRACKS {
-            let hue = Rgb::HUES[(i * 2) % Rgb::HUES.len()];
-            push.set_button_rgb(Button::Lower(i as u8), if i == t { hue } else { hue.dimmer() })?;
-            let muted = self.seq.tracks[i].muted;
-            let led = if muted { BiLed::dim(BiColor::Red) } else { BiLed::on(BiColor::Green) };
+            let other = &self.seq.tracks[i];
+            let color = kind_color(other.kind());
+            push.set_button_rgb(Button::Lower(i as u8), if i == t { color } else { color.dimmer() })?;
+            let led = if other.muted { BiLed::dim(BiColor::Red) } else { BiLed::on(BiColor::Green) };
             push.set_button_bi(Button::Upper(i as u8), led)?;
         }
 
+        // Lines 0/1: what the eight encoders edit right now, and the values.
         let d = &mut push.display;
-        let Output::Midi { channel } = track.output;
-        let external = self.clock.source() == ClockSource::External;
-        d.set_cell(0, 0, "Length");
-        d.set_cell(0, 1, "Channel");
-        d.set_cell(0, 2, "Clock");
-        d.set_cell(1, 0, fmt_buf!(8, "{} st", track.length).as_str());
-        d.set_cell(1, 1, fmt_buf!(8, "{}", channel + 1).as_str());
-        d.set_cell(1, 2, if external { "External" } else { "Internal" });
+        let mut cells: [(&str, crate::fmt::FmtBuf<8>); 8] = core::array::from_fn(|_| ("", fmt_buf!(8, "")));
+        let first_held = self.held.iter().flatten().next();
+        if self.scale_view {
+            cells[0] = ("Root", fmt_buf!(8, "{}", NOTE_NAMES[scale.root as usize]));
+            cells[1] = ("Scale", fmt_buf!(8, "{}", scale.kind.name()));
+        } else if let Some(held) = first_held {
+            let s = track.step_params(held.lane as usize, held.step as usize);
+            cells[0] = ("Velocity", fmt_buf!(8, "{}", s.velocity));
+            cells[1] = ("Length", fmt_buf!(8, "{}.{:02} st", s.length / 4, (s.length % 4) * 25));
+            cells[2] = ("Nudge", fmt_buf!(8, "{:+} tk", s.nudge));
+            cells[3] = ("Chance", fmt_buf!(8, "{}%", s.probability));
+        } else {
+            let Output::Midi { channel } = track.output;
+            let external = self.clock.source() == ClockSource::External;
+            cells[0] = ("Length", fmt_buf!(8, "{} st", track.length));
+            cells[1] = ("Channel", fmt_buf!(8, "{}", channel + 1));
+            cells[2] = ("Clock", fmt_buf!(8, "{}", if external { "External" } else { "Internal" }));
+            if let Pattern::Drum(p) = &track.pattern {
+                cells[3] = ("Note", fmt_buf!(8, "{}", p.notes[lane]));
+            }
+        }
+        for (i, (name, value)) in cells.iter().enumerate() {
+            d.set_cell(0, i, name);
+            d.set_cell(1, i, value.as_str());
+        }
+
+        // Line 2: status.
         let bpm = self.clock.bpm_tenths();
-        d.set_line(
-            2,
-            fmt_buf!(
-                68,
-                "Track {}  Pad {} note {}  {}.{} BPM  swing {}  page {}/{}  {}",
-                t + 1,
-                lane + 1,
-                track.notes[lane],
-                bpm / 10,
-                bpm % 10,
-                self.seq.swing,
-                page + 1,
-                (track.length as usize).div_ceil(STEPS_PER_PAGE),
-                if self.seq.is_playing() { "PLAY" } else { "STOP" }
-            )
-            .as_str(),
-        );
+        let pages = self.max_page() + 1;
+        let play = if self.seq.is_playing() { "PLAY" } else { "STOP" };
+        let status = if let Some(held) = first_held {
+            fmt_buf!(68, "Editing step {}   hold + turn encoders 1-4", held.step + 1)
+        } else if self.scale_view {
+            fmt_buf!(68, "Global scale: {} {}   (Scales to close)", NOTE_NAMES[scale.root as usize], scale.kind.name())
+        } else {
+            match &track.pattern {
+                Pattern::Drum(_) => fmt_buf!(
+                    68, "Sound {}  {}.{} BPM  swing {}  page {}/{}  {}",
+                    lane + 1, bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
+                ),
+                Pattern::Melodic(_) => {
+                    let low = scale.pitch_at(self.base[t] as i32).and_then(|p| scale.midi(p)).unwrap_or(0);
+                    fmt_buf!(
+                        68, "{} {} from {}{}  {}.{} BPM  swing {}  page {}/{}  {}",
+                        NOTE_NAMES[scale.root as usize], scale.kind.name(),
+                        NOTE_NAMES[(low % 12) as usize], low as i32 / 12 - 1,
+                        bpm / 10, bpm % 10, self.seq.swing, page + 1, pages, play
+                    )
+                }
+            }
+        };
+        d.set_line(2, status.as_str());
+
+        // Line 3: the tracks, above their select buttons.
         for i in 0..TRACKS {
-            let muted = self.seq.tracks[i].muted;
-            let text = match (i == t, muted) {
-                (true, false) => fmt_buf!(8, ">Trk {}<", i + 1),
-                (true, true) => fmt_buf!(8, ">mute {}<", i + 1),
-                (false, false) => fmt_buf!(8, " Trk {}", i + 1),
-                (false, true) => fmt_buf!(8, " mute {}", i + 1),
+            let other = &self.seq.tracks[i];
+            let name = match other.kind() {
+                TrackKind::Drum => "Drum",
+                TrackKind::Melodic => "Mel",
+            };
+            let text = match (i == t, other.muted) {
+                (true, false) => fmt_buf!(8, ">{}{}<", name, i + 1),
+                (true, true) => fmt_buf!(8, ">{}{}<M", name, i + 1),
+                (false, false) => fmt_buf!(8, " {}{}", name, i + 1),
+                (false, true) => fmt_buf!(8, " {}{} M", name, i + 1),
             };
             d.set_cell(3, i, text.as_str());
         }
@@ -375,7 +705,7 @@ impl App {
     }
 }
 
-const _: () = assert!(LANES == 16 && PAGES <= 4);
+const _: () = assert!(LANES == 16 && DRUM_PAGE_PADS <= 4);
 
 #[cfg(test)]
 mod tests {
@@ -391,12 +721,23 @@ mod tests {
         }
     }
 
-    fn press(app: &mut App, out: &mut Capture, x: u8, y: u8, velocity: u8) {
-        let pad = Pad::new(x, y);
-        app.on_push_event(PushEvent::PadPressed { pad, velocity }, out).unwrap();
-        app.on_push_event(PushEvent::PadReleased { pad }, out).unwrap();
+    fn down(app: &mut App, out: &mut Capture, x: u8, y: u8, velocity: u8) {
+        app.on_push_event(PushEvent::PadPressed { pad: Pad::new(x, y), velocity }, out).unwrap();
     }
-
+    fn up(app: &mut App, out: &mut Capture, x: u8, y: u8) {
+        app.on_push_event(PushEvent::PadReleased { pad: Pad::new(x, y) }, out).unwrap();
+    }
+    fn tap(app: &mut App, out: &mut Capture, x: u8, y: u8, velocity: u8) {
+        down(app, out, x, y, velocity);
+        up(app, out, x, y);
+    }
+    fn button(app: &mut App, out: &mut Capture, b: Button) {
+        app.on_push_event(PushEvent::ButtonPressed(b), out).unwrap();
+        app.on_push_event(PushEvent::ButtonReleased(b), out).unwrap();
+    }
+    fn turn(app: &mut App, out: &mut Capture, encoder: u8, delta: i8) {
+        app.on_push_event(PushEvent::EncoderTurned { encoder: Encoder::Track(encoder), delta }, out).unwrap();
+    }
     fn run(app: &mut App, out: &mut Capture, from_us: u64, to_us: u64) {
         let mut t = from_us;
         while t <= to_us {
@@ -404,44 +745,110 @@ mod tests {
             t += 500;
         }
     }
+    fn drum_step(app: &App, track: usize, lane: usize, step: usize) -> Step {
+        *app.seq.tracks[track].step_params(lane, step)
+    }
+    fn note_ons(out: &Capture) -> Vec<Vec<u8>> {
+        out.0.iter().filter(|m| m[0] & 0xF0 == 0x90).cloned().collect()
+    }
 
     #[test]
     fn program_steps_and_play_as_clock_master() {
         let mut app = App::new();
         let mut out = Capture::default();
         // Select the second drum sound (auditions it), then set steps 0 and 4.
-        press(&mut app, &mut out, 1, 0, 90);
+        tap(&mut app, &mut out, 1, 0, 90);
         assert_eq!(out.0, vec![vec![0x90, 37, 90], vec![0x80, 37, 0]]);
         out.0.clear();
-        press(&mut app, &mut out, 0, 7, 100);
-        press(&mut app, &mut out, 4, 7, 60);
-        assert_eq!(app.seq.tracks[0].step(1, 0), 100);
-        assert_eq!(app.seq.tracks[0].step(1, 4), 60);
+        tap(&mut app, &mut out, 0, 7, 100);
+        tap(&mut app, &mut out, 4, 7, 60);
+        assert_eq!(drum_step(&app, 0, 1, 0).velocity, 100);
+        assert_eq!(drum_step(&app, 0, 1, 4).velocity, 60);
 
-        app.on_push_event(PushEvent::ButtonPressed(Button::Play), &mut out).unwrap();
+        button(&mut app, &mut out, Button::Play);
         run(&mut app, &mut out, 0, 1_000_000); // 1 s at 120 BPM = 8 steps
-        let notes: Vec<&Vec<u8>> = out.0.iter().filter(|m| m[0] & 0xF0 == 0x90).collect();
-        assert_eq!(notes, vec![&vec![0x90, 37, 100], &vec![0x90, 37, 60]]);
+        assert_eq!(note_ons(&out), vec![vec![0x90, 37, 100], vec![0x90, 37, 60]]);
         assert_eq!(out.0[0], vec![MIDI_START]);
         let clocks = out.0.iter().filter(|m| m[0] == MIDI_CLOCK).count();
         assert!((48..=49).contains(&clocks), "24 clocks per quarter, got {clocks}");
 
-        app.on_push_event(PushEvent::ButtonPressed(Button::Play), &mut out).unwrap();
+        button(&mut app, &mut out, Button::Play);
         assert_eq!(out.0.last().unwrap(), &vec![MIDI_STOP]);
         assert!(!app.seq.is_playing());
+    }
+
+    #[test]
+    fn tap_removes_but_hold_and_turn_edits() {
+        let mut app = App::new();
+        let mut out = Capture::default();
+        tap(&mut app, &mut out, 2, 7, 100);
+        assert_eq!(drum_step(&app, 0, 0, 2).velocity, 100);
+        // Hold the existing step and turn encoders: it is edited, not removed.
+        down(&mut app, &mut out, 2, 7, 30);
+        turn(&mut app, &mut out, 0, -20);
+        turn(&mut app, &mut out, 1, 6);
+        turn(&mut app, &mut out, 2, -4);
+        turn(&mut app, &mut out, 3, -40);
+        up(&mut app, &mut out, 2, 7);
+        assert_eq!(drum_step(&app, 0, 0, 2), Step { velocity: 80, length: 8, nudge: -4, probability: 60 });
+        // The track length did not change while a step was held.
+        assert_eq!(app.seq.tracks[0].length, 32);
+        // A plain tap removes it.
+        tap(&mut app, &mut out, 2, 7, 100);
+        assert!(drum_step(&app, 0, 0, 2).is_empty());
+        // Holding an empty step creates it and can be edited right away.
+        down(&mut app, &mut out, 5, 7, 70);
+        turn(&mut app, &mut out, 0, 10);
+        up(&mut app, &mut out, 5, 7);
+        assert_eq!(drum_step(&app, 0, 0, 5).velocity, 80);
+    }
+
+    #[test]
+    fn melodic_track_plays_in_the_global_scale() {
+        let mut app = App::new();
+        let mut out = Capture::default();
+        button(&mut app, &mut out, Button::Lower(4));
+        assert_eq!(app.kind(), TrackKind::Melodic);
+        // C minor, bottom row = C3. Column 0: root + third (auditioned on press).
+        tap(&mut app, &mut out, 0, 0, 100);
+        tap(&mut app, &mut out, 0, 2, 100);
+        assert_eq!(out.0, vec![vec![0x94, 48, 100], vec![0x84, 48, 0], vec![0x94, 51, 100], vec![0x84, 51, 0]]);
+        out.0.clear();
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 100_000);
+        assert_eq!(note_ons(&out), vec![vec![0x94, 48, 100], vec![0x94, 51, 100]]);
+        button(&mut app, &mut out, Button::Play);
+
+        // Change the global scale to D major: the same pattern moves with it.
+        button(&mut app, &mut out, Button::Scales);
+        turn(&mut app, &mut out, 0, 2);
+        turn(&mut app, &mut out, 1, -1);
+        button(&mut app, &mut out, Button::Scales);
+        assert_eq!(app.seq.scale, Scale::new(2, ScaleKind::Major));
+        out.0.clear();
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 100_000);
+        assert_eq!(note_ons(&out), vec![vec![0x94, 50, 100], vec![0x94, 54, 100]]);
+
+        // Tapping an existing note removes it; octave up moves the view.
+        tap(&mut app, &mut out, 0, 2, 100);
+        button(&mut app, &mut out, Button::OctaveUp);
+        out.0.clear();
+        tap(&mut app, &mut out, 1, 0, 100);
+        assert_eq!(out.0[0], vec![0x94, 62, 100], "bottom row is now D4");
     }
 
     #[test]
     fn follows_external_clock_and_track_channel() {
         let mut app = App::new();
         let mut out = Capture::default();
-        app.on_push_event(PushEvent::ButtonPressed(Button::Lower(2)), &mut out).unwrap();
+        button(&mut app, &mut out, Button::Lower(2));
         assert_eq!(app.selected_track(), 2);
-        press(&mut app, &mut out, 0, 7, 100);
+        tap(&mut app, &mut out, 0, 7, 100);
         out.0.clear();
-        app.on_push_event(PushEvent::EncoderTurned { encoder: Encoder::Track(2), delta: 1 }, &mut out).unwrap();
+        turn(&mut app, &mut out, 2, 1);
         // Play does nothing as a slave.
-        app.on_push_event(PushEvent::ButtonPressed(Button::Play), &mut out).unwrap();
+        button(&mut app, &mut out, Button::Play);
         assert!(!app.seq.is_playing() && out.0.is_empty());
 
         app.on_realtime(MIDI_START, 0, &mut out).unwrap();
@@ -456,17 +863,34 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_mute_and_delete_lanes() {
+    fn modifiers_pages_and_sound_note() {
         let mut app = App::new();
         let mut out = Capture::default();
-        press(&mut app, &mut out, 0, 7, 100);
+        tap(&mut app, &mut out, 0, 7, 100);
         app.on_push_event(PushEvent::ButtonPressed(Button::Mute), &mut out).unwrap();
-        press(&mut app, &mut out, 0, 0, 100);
+        tap(&mut app, &mut out, 0, 0, 100);
         app.on_push_event(PushEvent::ButtonReleased(Button::Mute), &mut out).unwrap();
-        assert!(app.seq.tracks[0].is_lane_muted(0));
+        let Pattern::Drum(p) = &app.seq.tracks[0].pattern else { panic!() };
+        assert!(p.is_lane_muted(0));
         app.on_push_event(PushEvent::ButtonPressed(Button::Delete), &mut out).unwrap();
-        press(&mut app, &mut out, 0, 0, 100);
-        assert_eq!(app.seq.tracks[0].step(0, 0), 0);
+        tap(&mut app, &mut out, 0, 0, 100);
+        app.on_push_event(PushEvent::ButtonReleased(Button::Delete), &mut out).unwrap();
+        assert!(drum_step(&app, 0, 0, 0).is_empty());
+
+        // Encoder 4 retunes the selected sound.
+        turn(&mut app, &mut out, 3, 5);
+        let Pattern::Drum(p) = &app.seq.tracks[0].pattern else { panic!() };
+        assert_eq!(p.notes[0], 41);
+
+        // Right only pages within the loop; Shift + page pad extends it.
+        button(&mut app, &mut out, Button::Right);
+        assert_eq!(app.page[0], 0);
+        app.on_push_event(PushEvent::ButtonPressed(Button::Shift), &mut out).unwrap();
+        tap(&mut app, &mut out, 6, 3, 100);
+        app.on_push_event(PushEvent::ButtonReleased(Button::Shift), &mut out).unwrap();
+        assert_eq!((app.seq.tracks[0].length, app.page[0]), (96, 2));
+        tap(&mut app, &mut out, 0, 7, 100);
+        assert_eq!(drum_step(&app, 0, 0, 64).velocity, 100);
     }
 
     #[test]
@@ -480,9 +904,15 @@ mod tests {
         app.render(&mut push).unwrap();
         assert_eq!(push.out().0.len(), first, "nothing changed, nothing sent");
         let mut out = Capture::default();
-        press(&mut app, &mut out, 3, 7, 127);
+        tap(&mut app, &mut out, 3, 7, 127);
         app.render(&mut push).unwrap();
-        // One pad (the step), plus the lane pad now having steps... lane 0 is selected, so just the step.
         assert_eq!(&push.out().0[first..], &[vec![0x90, Pad::new(3, 7).note(), Rgb::BLUE.value()]]);
+        // Every track type renders, also in the scale view and while holding a step.
+        button(&mut app, &mut out, Button::Lower(5));
+        down(&mut app, &mut out, 1, 1, 100);
+        app.render(&mut push).unwrap();
+        up(&mut app, &mut out, 1, 1);
+        button(&mut app, &mut out, Button::Scales);
+        app.render(&mut push).unwrap();
     }
 }

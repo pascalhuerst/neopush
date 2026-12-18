@@ -98,13 +98,24 @@ To verify on hardware (`cargo run -p neopush`, then connect `neopush out` to a s
 - [ ] Clock slave: set Clock to External, send clock + start to `neopush in`
 - [ ] Any LED lag or stuck LEDs while playing at high tempo?
 
+- [x] Per-step editing: hold step + encoders (velocity, length, nudge, chance)
+- [x] Melodic track type, global scale (Scales button), track types colour coded
+- [x] Left/Right now page through steps; tracks are selected with the lower buttons
+
+To verify on hardware (new in this round)
+- [ ] Hold a step, turn encoders 1-4: display switches to Velocity/Length/Nudge/Chance; a short tap still removes a step
+- [ ] Nudge and chance are audible; long lengths hold the note
+- [ ] Tracks 5-8 (cyan): 8×8 note grid, root rows visible, notes audition when added, chords of up to 4 notes
+- [ ] Octave Up/Down and Up/Down scroll the pitch range; status line shows the lowest note
+- [ ] Scales: encoder 1 root, encoder 2 scale; melodies follow the change
+- [ ] Left/Right page through steps on both track types
+
 Next steps
-- [ ] Per-step editing: hold step + encoders (velocity, length, nudge, probability)
 - [ ] Step resolution via the scene column
-- [ ] Melodic track type with scales
-- [ ] Patterns and chaining
+- [ ] Patterns, scenes, projects, persistence
+- [ ] External control: Program Change / Bank Select / Song Position / CC (Drop companion, see DESIGN.md)
 - [ ] Generative track type (see DESIGN.md)
-- [ ] Persistence, undo
+- [ ] Undo
 
 ## Milestone 3 — embedded target
 

@@ -64,4 +64,7 @@ CV/trigger outputs. No computer, no Ableton Live.
 - Axoloti firmware (ChibiOS, STM32F427; pin/peripheral reference only):
   `/home/paso/development/axoloti/firmware`
 - Embedded Rust Book (practices to follow): https://docs.rust-embedded.org/book/
+- Neuzeit Drop manual (live set master controller neopush must partner with;
+  16 MB PDF, too big for web fetch: download and run `pdftotext`):
+  https://www.neuzeit-instruments.com/mediafiles/Manuals/Drop/Drop_Manual_v2_03_EN.pdf
 - Torso T-1 (reference for generative sequencing): https://docs.torsoelectronics.com/t1/introduction/

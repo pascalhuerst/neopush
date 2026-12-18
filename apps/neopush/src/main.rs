@@ -76,9 +76,7 @@ fn main() -> Result {
     }
 
     // Leave nothing hanging: stop the transport, silence all channels, blank the Push.
-    if app.seq.is_playing() {
-        app.on_push_event(PushEvent::ButtonPressed(neopush_core::push::Button::Play), &mut synth_out)?;
-    }
+    app.panic_stop(&mut synth_out)?;
     for channel in 0..16u8 {
         synth_out.send(&[0xB0 | channel, 123, 0])?;
     }

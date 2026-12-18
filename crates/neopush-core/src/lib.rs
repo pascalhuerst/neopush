@@ -13,4 +13,5 @@ pub mod fmt;
 pub mod hal;
 pub mod midi;
 pub mod push;
+pub mod scale;
 pub mod seq;

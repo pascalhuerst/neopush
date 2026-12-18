@@ -109,43 +109,144 @@ Rules that keep this portable and testable:
 4. **Immediate and reversible.** Every action is audible at once; generative
    actions must be undoable (Undo button) so exploring is safe.
 
-### Implemented now (first slice, drum track type)
+### Decisions (owner, Dec 2026)
+
+- **Track types are fixed per track** and set up with the project. They are
+  colour coded: drum = amber, melodic = cyan (generative will get its own).
+  Today tracks 1-4 are drum and 5-8 melodic; choosing this per project comes
+  with projects.
+- **The scale is global**, one per project. Melodic patterns store pitches
+  relative to the scale (octave + degree), so changing root or scale moves
+  every melody with it.
+- **Projects** are the unit of a live set: scale, root, track setup and
+  patterns. Moving between projects must be "live set aware" — see the Drop
+  companion section.
+- Melody generation should grow beyond a first T-1 style version later.
+
+### The display cannot do bold / inverse
+
+The Push 1 display is a character display with a fixed character set. As far
+as the sources show there is no bold, italic or inverse attribute and no
+custom characters; `pushtest charset` shows every glyph it has. The Elektron
+style "modified parameter on a black backdrop" is therefore not available.
+What can be used instead to mark a modified value:
+
+- a marker glyph in the cell, e.g. `*64` or the full block (code 29) before
+  the value, or `>64<` brackets;
+- upper/lower case of the parameter name (`VELOCITY` vs `Velocity`);
+- the LEDs: the upper display button above a modified parameter lights up,
+  and held/locked steps get their own pad colour;
+- blinking by redrawing (costs display traffic, use sparingly).
+
+Proposal: marker glyph + the button LED above the encoder. To be decided
+after looking at the real glyphs.
+
+### Implemented now
+
+All tracks
 
 | Control | Function |
 |---|---|
-| Top 4 pad rows | 32 steps of the selected sound; tap to set (pad velocity) / clear. Blue = note (brighter = louder), green/white = playhead, grey = beat marker, off = beyond loop |
-| Bottom-left 4×4 | 16 sounds: tap selects and auditions. Sky = selected, yellow = has steps, amber = muted, green = sounding |
-| Bottom-right, top row | 4 pages of 32 steps; tap = view, Shift+tap = set loop length to that page |
-| Lower display buttons | Select track 1–8 |
+| Lower display buttons | Select track 1–8, coloured by track type |
 | Upper display buttons | Mute track (green = on, red = muted) |
-| Left / Right | Previous / next track |
+| Left / Right | Previous / next page of steps |
 | Play | Start / stop (when clock master) |
 | Tempo encoder | Tempo ±1 BPM, with Shift ±0.1 |
 | Swing encoder | Swing 0–12 ticks on every second sixteenth |
 | Encoder 1 / 2 / 3 | Loop length in steps / MIDI channel / clock source |
+| Hold step pad(s) + encoder 1–4 | Velocity / length / nudge / chance of the held steps; the display switches to these while holding |
 | Accent | Toggle: new steps get velocity 127 |
+| Scales | Opens the global scale: encoder 1 root, encoder 2 scale type |
+
+A tap on an empty step creates a note, a tap on a note removes it. Holding a
+note and turning an encoder edits it and keeps it.
+
+Drum tracks
+
+| Control | Function |
+|---|---|
+| Top 4 pad rows | 32 steps of the selected sound. Blue = note (brighter = louder), green/white = playhead, grey = beat marker, off = beyond loop |
+| Bottom-left 4×4 | 16 sounds: tap selects and auditions. Sky = selected, amber = has steps, red = muted, green = sounding |
+| Bottom-right, top row | 4 pages of 32 steps; tap = view, Shift+tap = set loop length to that page |
+| Encoder 4 | MIDI note of the selected sound |
 | Mute + sound pad | Mute that sound |
 | Delete + sound pad | Clear that sound's steps |
 
+Melodic tracks
+
+| Control | Function |
+|---|---|
+| All 64 pads | 8 steps (columns) × 8 consecutive scale notes (rows, low at the bottom). Up to 4 notes per step; adding a note auditions it. Cyan rows = root |
+| Octave Up / Down | Scroll the pitch range by an octave, with Shift by one scale note |
+| Up / Down | Scroll by one scale note |
+
+Known limitation: if a pattern was written in a 7-note scale and the scale is
+switched to one with fewer notes, the degrees that no longer exist play as the
+highest degree and are not shown on the grid.
+
 ### Next (*proposal*, in rough order)
 
-1. Hold step + encoders: velocity, length, nudge, probability, ratchet.
-2. Scene column: step resolution per track (1/4 … 1/32t).
-3. Melodic track type: 8 pitch rows × 8 steps in a scale (Scales button),
-   octave buttons / touch strip to scroll; chords per step.
-4. Patterns per track and pattern chaining (Session button view).
-5. Generative track type, T-1 inspired: encoders shape a pattern instead of
+1. Scene column: step resolution per track (1/4 … 1/32t).
+2. Patterns per track, pattern chaining, projects and persistence.
+3. External control for live sets (see below).
+4. Generative track type, T-1 inspired: encoders shape a pattern instead of
    placing notes — steps, pulses (euclidean), rotation, density, pitch
-   range, scale/harmony, contour, repeats, randomness with a lockable seed.
-   The pad grid shows the result live as a piano roll; pads then edit or
-   remove single notes ("generate, then strip away"); "freeze" turns the
-   result into an ordinary editable pattern.
-6. Persistence (projects), undo.
+   range, contour, repeats, randomness with a lockable seed. The pad grid
+   shows the result live as a piano roll; pads then edit or remove single
+   notes ("generate, then strip away"); "freeze" turns the result into an
+   ordinary editable pattern.
+5. Undo, ratchets, parameter (CC) lanes.
+
+## Companion to the Neuzeit Drop (*proposal*)
+
+From the Drop manual v2.03 (read as text; only the parts quoted here were
+checked):
+
+- The Drop is a MIDI performance controller. It runs a **cycle** of 1–32
+  bars and can be the master clock (MIDI clock, start/stop, optional Song
+  Position on "beatjump") or sync to external MIDI/CV clock.
+- **Snapshots** hold values for its controls. In *Jump* mode a snapshot fires
+  now (optionally quantised 1/16 … 1 bar) and can fade over time; in *Drop*
+  mode it is scheduled and fires with no fade when the cycle wraps — "the
+  drop".
+- A snapshot can contain **Program Change** or **Prog + Bank** (Bank Select
+  then Program Change) messages, meant to switch patterns on grooveboxes.
+  A per-device **Program Change Pre-Delay** sends them slightly early (a
+  fixed time or e.g. 3/16 notes) so a sequencer can prepare the change for
+  its pattern end.
+- It has USB (host or device), 4 TRS MIDI in/out, 2 CV in / 2 CV out (0–5 V).
+
+So yes: Program Change is the right mechanism, it is what the Drop is built
+around. What neopush needs to be a good partner:
+
+1. **Clock slave to the Drop**: clock + start/stop (exists). Add Song
+   Position so a beatjump on the Drop moves neopush's playhead too.
+2. **Program Change = scene, Bank Select = project.** A scene is one pattern
+   choice per track plus mutes. Received on a configurable control channel.
+3. **Quantised switching with the pre-delay in mind.** A Program Change is
+   armed when it arrives and applied at the next bar line (setting:
+   immediately / next bar / end of the longest pattern). If it arrives just
+   *after* a bar line (the Drop fired exactly on its cycle top without
+   pre-delay) it is applied at once, as long as it is within a small window.
+   The armed scene is shown on the Push (blinking), so the performer sees
+   what the Drop is about to do.
+4. **Project change without a gap**: the next project is loaded while the
+   current one keeps playing and swapped in at the bar line, including its
+   scale and root.
+5. **CC control of performance parameters**, so Drop snapshots and fades can
+   morph neopush: per-track mute, per-track density/probability scaling,
+   swing, transpose, and later the generative parameters. Fixed, documented
+   CC numbers so they can be added to the Drop's device database.
+6. Sending in the other direction is not required; the Drop is the master.
+
+Open: how the Drop's cycle length relates to neopush's pattern lengths (the
+simple rule is "patterns restart on scene change"), and whether neopush
+should also be able to *send* Program Changes to other gear on a scene change
+when it runs without a Drop.
 
 ## Open design questions
 
-- Track types: fixed per track or switchable (drum / melodic / generative)?
-- Should all tracks share one global scale and root, with per-track override?
 - What do the touch strip and pad pressure do while sequencing (fills,
   ratchets, performance mutes)?
-- Song structure: is pattern chaining enough, or scenes across all tracks?
+- How should a modified parameter be marked on the display (see above)?
+- Scenes: one pattern choice per track, or simply "pattern N on all tracks"?
