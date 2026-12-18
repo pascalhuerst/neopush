@@ -1,4 +1,4 @@
-# Firmware for the Axoloti Core board (STM32F427ZG).
+# Firmware for the Axoloti Core board (STM32F427IG).
 #
 # This is deliberately NOT a member of the root workspace: it builds for
 # thumbv7em-none-eabihf only and has its own lock file, so `cargo test` at the
@@ -20,7 +20,7 @@ cortex-m-rt = "0.7"
 
 # Embassy is pinned to a git revision: the Synopsys OTG *host* glue in
 # embassy-stm32 (feature `usb-host`) is not in a crates.io release yet.
-embassy-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["stm32f427zg", "time-driver-any", "usb-host", "unstable-pac", "log", "single-bank"] }
+embassy-stm32 = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["stm32f427ig", "time-driver-any", "usb-host", "unstable-pac", "log", "single-bank"] }
 embassy-executor = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3", features = ["tick-hz-1_000_000"] }
 embassy-sync = { git = "https://github.com/embassy-rs/embassy", rev = "251511c33157cb886e1f4941aa7d9cde4a0951d3" }

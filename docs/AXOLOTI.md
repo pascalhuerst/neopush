@@ -14,7 +14,7 @@ GPL, used as a pin and register reference only; no code is copied).
 
 | Function | Details | Status |
 |---|---|---|
-| MCU | STM32F427ZG, Cortex-M4F, 1 MB flash, 192 kB RAM + 64 kB CCM | from linker script |
+| MCU | STM32F427IG (176 pins: port H is in use), Cortex-M4F, 1 MB flash, 192 kB RAM + 64 kB CCM | from linker script and pin table |
 | Clock | 8 MHz crystal; PLL M=8 N=336 P=2 Q=7: 168 MHz core, 48 MHz USB | built |
 | LEDs | LED1 green PG6, LED2 red PC6 | built |
 | Button S2 | PA10, pull-down (shares the pin with OTG_FS ID) | built |
@@ -34,7 +34,12 @@ pattern memory needs) and DIN MIDI in and out on board.
 SDRAM pins for later (all alternate function 12): address PF0..PF5,
 PF12..PF15, PG0, PG1; bank address PG4, PG5; data PD14, PD15, PD0, PD1,
 PE7..PE15, PD8..PD10; byte lanes PE0, PE1; clock PG8; SDNRAS PF11, SDNCAS
-PG15, SDNWE PC0, SDNE0 PC2, SDCKE0 PC3.
+PG15, SDNWE PH5, SDNE0 PH3, SDCKE0 PH2.
+
+Not PC0 / PC2 / PC3: the original `board.h` sets those to the memory
+function too, but `adc_init` then turns PC0..PC5 into the analog inputs of
+the pin header. The first attempt used them and the memory never answered
+(every read returned whatever was last on the data bus).
 
 ## Strategy
 

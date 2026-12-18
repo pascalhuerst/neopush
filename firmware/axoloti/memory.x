@@ -1,4 +1,4 @@
-/* Flash layout of neopush on the Axoloti Core (STM32F427ZG, 1 MB).
+/* Flash layout of neopush on the Axoloti Core (STM32F427IG, 1 MB).
    Keep in sync with ../axoloti-boot/memory.x, which explains it.
    The firmware is linked to run from the ACTIVE partition. */
 MEMORY

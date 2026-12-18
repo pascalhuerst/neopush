@@ -67,7 +67,7 @@ macro_rules! sdram_init {
             // NBL0, NBL1
             $p.PE0, $p.PE1,
             // SDCKE0, SDCLK, SDNCAS, SDNE0, SDNRAS, SDNWE
-            $p.PC3, $p.PG8, $p.PG15, $p.PC2, $p.PF11, $p.PC0,
+            $p.PH2, $p.PG8, $p.PG15, $p.PH3, $p.PF11, $p.PH5,
             $crate::sdram::Chip,
         );
         $crate::sdram::start()

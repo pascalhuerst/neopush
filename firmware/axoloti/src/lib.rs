@@ -1,4 +1,4 @@
-//! neopush on the Axoloti Core board (STM32F427ZG), pure Rust on Embassy.
+//! neopush on the Axoloti Core board (STM32F427IG), pure Rust on Embassy.
 //!
 //! This crate is the *platform*: board bring-up and adapters that plug the
 //! board's peripherals into the HAL traits of `neopush-core`. No sequencer
