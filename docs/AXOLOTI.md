@@ -94,8 +94,8 @@ the board runs from a DC supply.
 |---|---|---|---|
 | 1 | Clock, LEDs, button, log console, DIN MIDI | `board-test` | verified |
 | 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
-| 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | built |
-| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | built |
+| 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | verified |
+| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | runs on the board; clock, hot-plug and drop counter not yet checked one by one |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
 | side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
@@ -121,6 +121,20 @@ control in). Differences from Linux, all in the platform:
 
 Whether the micro USB port should also be a USB MIDI device ("neopush", as
 on Linux) is postponed; that port is the console and update channel for now.
+
+## Using it
+
+1. Push 1 into the big USB host socket, the synth or drum machine on DIN
+   MIDI out (and a clock source on DIN MIDI in, if neopush is to be a slave).
+2. Micro USB to the laptop: power, console and updates.
+3. `cd firmware/axoloti && ./flash.sh neopush` loads the sequencer;
+   `cat /dev/ttyACM0` shows the boot report, `neopush: SDRAM ok ...`,
+   `neopush: running` and a statistics line every 10 s.
+
+The Push then behaves as described in `docs/DESIGN.md`, with two limits for
+now: projects cannot be saved or loaded, and the setup screen's settings
+(control channel, switch timing, pad colours) are lost at power-off and
+report "SETTINGS NOT SAVED". Both go away with stage 5.
 
 ## Building, installing, updating
 
