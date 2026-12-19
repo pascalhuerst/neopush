@@ -145,6 +145,12 @@ into external RAM (the Axoloti board has SDRAM). To be decided with the board.
   patterns. Moving between projects must be "live set aware" — see the Drop
   companion section.
 - Melody generation should grow beyond a first T-1 style version later.
+- **Menus with more than eight items page sideways with Left / Right**
+  (the same keys that page through steps in the note view). The arrow LEDs
+  light only when there is a page in that direction and the title bar shows
+  the page, e.g. `SETUP 1/2`. Same rule for every full-display menu. Not
+  built yet: no menu has a ninth item so far; it comes with the first one
+  that does.
 
 ### The display cannot do bold / inverse
 
