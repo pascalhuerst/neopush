@@ -14,7 +14,7 @@ use crate::seq::project;
 use crate::seq::generate::{GenPattern, MAX_RANGE};
 use crate::seq::Quantize;
 use crate::seq::{
-    DrumPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
+    DrumPattern, MelodicPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
     TrackKind, LANES, MAX_STEPS, MAX_SWING, PATTERNS, TRACKS,
 };
 
@@ -1486,13 +1486,21 @@ impl App {
                 };
                 d.set_title(0, title.as_str());
                 let s = track.pat().step_params(first.lane as usize, first.step as usize);
+                // A value that was moved away from what a fresh step has is
+                // marked by its name in capitals (the display has no bold or
+                // inverse). Velocity has no fixed starting value.
+                let default_length = match track.kind() {
+                    TrackKind::Drum => DrumPattern::DEFAULT_LENGTH,
+                    TrackKind::Melodic => MelodicPattern::DEFAULT_LENGTH,
+                };
+                let name = |changed: bool, plain: &'static str, marked: &'static str| if changed { marked } else { plain };
                 cells(d, 1, &[
                     ("Velocity", fmt_buf!(8, "{}", s.velocity)),
-                    ("Length", fmt_buf!(8, "{}.{:02} st", s.length / 4, (s.length % 4) * 25)),
-                    ("Nudge", fmt_buf!(8, "{:+} tk", s.nudge)),
-                    ("Chance", fmt_buf!(8, "{}%", s.probability)),
+                    (name(s.length != default_length, "Length", "LENGTH"), fmt_buf!(8, "{}.{:02} st", s.length / 4, (s.length % 4) * 25)),
+                    (name(s.nudge != 0, "Nudge", "NUDGE"), fmt_buf!(8, "{:+} tk", s.nudge)),
+                    (name(s.probability != 100, "Chance", "CHANCE"), fmt_buf!(8, "{}%", s.probability)),
                 ]);
-                d.set_line(3, "Keep holding the step and turn.  Shift = fine steps");
+                d.set_line(3, "Keep holding the step and turn.  Shift = fine    CAPITALS = changed");
             }
             Screen::Scale => {
                 d.set_title(0, "GLOBAL SCALE");
@@ -2125,7 +2133,13 @@ mod tests {
 
         down(&mut app, &mut out, 0, 7, 100);
         assert!(text(&app, 0).contains(" STEP EDIT  step 1 "));
-        assert!(text(&app, 1).starts_with("Velocity Length"));
+        assert!(text(&app, 1).starts_with("Velocity Length  Nudge    Chance"));
+        // A parameter moved away from its starting value is named in capitals.
+        turn(&mut app, &mut out, 3, -10);
+        assert!(text(&app, 1).starts_with("Velocity Length  Nudge    CHANCE"));
+        assert!(text(&app, 2).contains("90%"));
+        turn(&mut app, &mut out, 3, 10);
+        assert!(text(&app, 1).starts_with("Velocity Length  Nudge    Chance"));
         up(&mut app, &mut out, 0, 7);
         // Back on the normal screen nothing of a title bar is left.
         assert!(!text(&app, 0).contains('#'));

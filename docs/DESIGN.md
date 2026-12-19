@@ -166,8 +166,11 @@ What can be used instead to mark a modified value:
   and held/locked steps get their own pad colour;
 - blinking by redrawing (costs display traffic, use sparingly).
 
-Proposal: marker glyph + the button LED above the encoder. To be decided
-after looking at the real glyphs.
+Built: the parameter name in capitals. On the step edit screen `LENGTH`,
+`NUDGE` and `CHANCE` are capitalised when the held step's value differs from
+what a fresh step has (velocity has no fixed starting value). No extra
+display traffic and no doubt about glyphs. The button LEDs above the
+encoders are not used for this: that row is the mute row and progress bar.
 
 ### Implemented now
 
