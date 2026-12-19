@@ -344,9 +344,10 @@ Stage 5, `./flash.sh neopush` with a FAT formatted SD card in the slot:
 
 Power-up (board and Push powered together):
 
-- [ ] After a power cycle every button that should be lit is lit without
-      touching it (Shift, Session, ... dim). They were dark until pressed;
-      the Push state is now sent again 1.5 s and 4 s after it attaches.
+- [ ] After a power cycle every button that should be lit is lit within a
+      second or two without touching it (Shift, Session, ... dim). They
+      were dark until pressed; the whole state is now repeated in the
+      background, see `Push::refresh`.
 
 Without the laptop (board on the DC jack, micro USB unplugged):
 

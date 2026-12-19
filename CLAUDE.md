@@ -58,7 +58,9 @@ CV/trigger outputs. No computer, no Ableton Live.
   plugged in. Only start them deliberately, and stop them with SIGINT so the
   device is cleared.
 - Never flood the Push: LED/display writes go through the shadowing `Push`
-  driver so only changes are sent.
+  driver so only changes are sent. The driver's slow background
+  `refresh` (a few items per call) is the one deliberate exception: it
+  repairs what the Push missed.
 - Checks: `cargo test`, `cargo clippy --all-targets` (keep it warning free).
 
 ## References

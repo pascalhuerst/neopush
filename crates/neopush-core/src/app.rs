@@ -156,6 +156,9 @@ enum Screen {
     Setup,
 }
 
+/// Pages of the setup screen (Left / Right).
+const SETUP_PAGES: u8 = 2;
+
 /// Storage slot holding the device settings (not a project).
 pub const SETTINGS_SLOT: u8 = 255;
 const SETTINGS_MAGIC: &[u8; 4] = b"NPS1";
@@ -255,6 +258,8 @@ pub struct App {
     confirm_load: Option<u8>,
     /// Device settings changed and need saving.
     settings_changed: bool,
+    /// Page of the setup screen: 0 = settings, 1 = track types.
+    setup_page: u8,
     /// Colour of notes on the step pads: index into [`Rgb::HUES`].
     note_hue: u8,
     /// Brightness of the empty steps.
@@ -316,6 +321,7 @@ impl App {
             settings_changed: false,
             platform: "",
             storage_problem: None,
+            setup_page: 0,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
             show_velocity: true,
@@ -408,6 +414,7 @@ impl App {
                 Button::Device => {
                     self.release_all_held(out)?;
                     self.view = if self.view == View::Setup { View::Note } else { View::Setup };
+                    self.setup_page = 0;
                 }
                 Button::Scene(i) if self.view == View::Session => self.seq.cue_scene(i as usize),
                 Button::Scene(_) if self.view != View::Note => {}
@@ -416,6 +423,9 @@ impl App {
                     self.seq.tracks[self.track].pat_mut().resolution = scene_resolution(i as usize);
                     self.modified = true;
                 }
+                // Menus with more than one page: the arrows turn the pages.
+                Button::Left if self.view == View::Setup => self.setup_page = 0,
+                Button::Right if self.view == View::Setup => self.setup_page = SETUP_PAGES - 1,
                 Button::Left => {
                     self.release_all_held(out)?;
                     self.page[self.track] = self.page[self.track].saturating_sub(1);
@@ -429,7 +439,8 @@ impl App {
                 Button::OctaveUp => self.scroll_octave(1, out)?,
                 Button::OctaveDown => self.scroll_octave(-1, out)?,
                 Button::Lower(_) | Button::Upper(_) if self.view == View::Project => {}
-                Button::Lower(i) if self.view == View::Setup => self.toggle_track_kind(i as usize),
+                Button::Lower(i) if self.view == View::Setup && self.setup_page == 1 => self.toggle_track_kind(i as usize),
+                Button::Lower(_) if self.view == View::Setup => {}
                 Button::Upper(_) if self.view == View::Setup => {}
                 Button::Lower(i) => self.select_track(i as usize, out)?,
                 Button::Upper(i) => {
@@ -533,6 +544,9 @@ impl App {
     }
 
     fn edit_setup(&mut self, encoder: u8, delta: i32) {
+        if self.setup_page != 0 {
+            return; // the track type page has no encoders
+        }
         match encoder {
             0 => self.control_channel = (self.control_channel as i32 + delta).clamp(0, 15) as u8,
             1 => {
@@ -1174,7 +1188,7 @@ impl App {
     /// Setup screen: the top pad row shows eight steps in the chosen colours
     /// (loud, medium and soft note, then the playhead on a note).
     fn setup_color(&self, pad: Pad) -> Rgb {
-        if pad.y != 7 {
+        if pad.y != 7 || self.setup_page != 0 {
             return Rgb::OFF;
         }
         match pad.x {
@@ -1434,12 +1448,8 @@ impl App {
                 }
                 track_cells(d, 3);
             }
-            Screen::Setup => {
-                if self.platform.is_empty() {
-                    d.set_title(0, "SETUP");
-                } else {
-                    d.set_title(0, fmt_buf!(64, "SETUP   {}", self.platform).as_str());
-                }
+            Screen::Setup if self.setup_page == 0 => {
+                d.set_title(0, fmt_buf!(64, "SETUP 1/{}   {}", SETUP_PAGES, self.platform).as_str());
                 cells(d, 1, &[
                     ("Ctrl Ch", fmt_buf!(8, "{}", self.control_channel + 1)),
                     ("Switch", fmt_buf!(8, "{}", self.seq.quantize.name())),
@@ -1448,13 +1458,12 @@ impl App {
                     ("Grid", fmt_buf!(8, "{}", self.grid.name())),
                     ("Velocity", fmt_buf!(8, "{}", if self.show_velocity { "Dimmed" } else { "Full" })),
                 ]);
-                if !message.is_empty() {
-                    d.set_line(2, message);
-                }
-                d.write(1, 51, "Top pads: preview");
-                if message.is_empty() {
-                    d.write(2, 51, "Buttons: type");
-                }
+                d.set_line(3, if message.is_empty() { "Top pad row = preview of the colours       Right arrow = track types" } else { message });
+            }
+            Screen::Setup => {
+                d.set_title(0, fmt_buf!(64, "SETUP 2/{}   TRACK TYPES", SETUP_PAGES).as_str());
+                d.set_line(1, if message.is_empty() { "The buttons below switch a track between Drum and Melodic." } else { message });
+                d.set_line(2, "Only for a track without notes.            Left arrow = settings");
                 for (i, tr) in self.seq.tracks.iter().enumerate() {
                     let name = match tr.kind() {
                         TrackKind::Drum => "Drum",
@@ -1569,8 +1578,13 @@ impl App {
             };
             push.set_button_bi(Button::Scene(i as u8), led)?;
         }
-        push.set_button(Button::Left, dim_if(page > 0))?;
-        push.set_button(Button::Right, dim_if(page < self.max_page()))?;
+        if self.view == View::Setup {
+            push.set_button(Button::Left, dim_if(self.setup_page > 0))?;
+            push.set_button(Button::Right, dim_if(self.setup_page + 1 < SETUP_PAGES))?;
+        } else {
+            push.set_button(Button::Left, dim_if(page > 0))?;
+            push.set_button(Button::Right, dim_if(page < self.max_page()))?;
+        }
         for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
             push.set_button(button, dim_if(melodic))?;
         }
@@ -1583,7 +1597,8 @@ impl App {
             let (select, mute) = if self.view == View::Project {
                 (Rgb::OFF, BiLed::Off)
             } else if self.view == View::Setup {
-                (color, BiLed::Off)
+                // Lit only on the page where they do something.
+                (if self.setup_page == 1 { color } else { Rgb::OFF }, BiLed::Off)
             } else {
                 let mute_color = if other.muted { BiColor::Red } else { BiColor::Green };
                 let mute = match bar {
@@ -2073,6 +2088,16 @@ mod tests {
         app.render_display(&mut d);
         assert!(String::from_utf8_lossy(d.line(2)).contains("Bright   Full"));
 
+        // Track types are on the second page; on the first the buttons do nothing.
+        button(&mut app, &mut out, Button::Lower(7));
+        assert_eq!(app.seq.tracks[7].kind(), TrackKind::Melodic);
+        app.render_display(&mut d);
+        assert!(!String::from_utf8_lossy(d.line(3)).contains("Melodic"), "no track types on the settings page");
+        button(&mut app, &mut out, Button::Right);
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(0)).contains(" SETUP 2/2   TRACK TYPES "));
+        assert!(String::from_utf8_lossy(d.line(3)).contains("Melodic"));
+        assert_eq!(app.setup_color(Pad { x: 1, y: 7 }), Rgb::OFF, "no colour preview on this page");
         // Lower buttons switch the type of empty tracks only.
         button(&mut app, &mut out, Button::Lower(7));
         assert_eq!(app.seq.tracks[7].kind(), TrackKind::Drum);
@@ -2080,6 +2105,9 @@ mod tests {
         button(&mut app, &mut out, Button::Device);
         tap(&mut app, &mut out, 0, 7, 100);
         button(&mut app, &mut out, Button::Device);
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(0)).contains(" SETUP 1/2 "), "always opens on the first page");
+        button(&mut app, &mut out, Button::Right);
         button(&mut app, &mut out, Button::Lower(0));
         assert_eq!(app.seq.tracks[0].kind(), TrackKind::Drum, "track with notes keeps its type");
         assert!(app.message.is_some());
@@ -2196,7 +2224,7 @@ mod tests {
         button(&mut app, &mut out, Button::Browse);
         button(&mut app, &mut out, Button::Device);
         app.render_display(&mut d);
-        assert!(line(&d, 0).contains(" SETUP   Axoloti abc1234 "));
+        assert!(line(&d, 0).contains(" SETUP 1/2   Axoloti abc1234 "));
     }
 
     #[test]

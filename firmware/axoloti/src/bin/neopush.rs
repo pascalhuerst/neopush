@@ -46,11 +46,13 @@ bind_interrupts!(struct Irqs {
 /// comes from the timestamps, this only bounds the jitter.
 const TICK: Duration = Duration::from_micros(500);
 
-/// A Push that is powered up together with the board answers on USB before
-/// it is ready to show things: LEDs set in its first moments stayed dark
-/// (seen on buttons that never change, like Shift and Session, until they
-/// were pressed). So everything is sent again a little later, twice.
-const REFRESH_AFTER: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(4)];
+/// The Push does not always take what it is sent: LEDs set while it was
+/// still starting stayed dark, and now and then a display line of a screen
+/// change went missing. So the whole state is repeated in the background:
+/// this many items every [`REFRESH_TICKS`], which is a full round about
+/// once per second at well under 1 kB/s.
+const REFRESH_ITEMS: usize = 8;
+const REFRESH_TICKS: u32 = 100;
 
 static DIN_TX: MidiPipe<1024> = MidiPipe::new();
 static DIN_RX: MidiPipe<256> = MidiPipe::new();
@@ -260,7 +262,6 @@ async fn main(spawner: Spawner) {
     let crashed = previous.is_some_and(|r| r.same_build && r.end != 0);
     let mut notice_due = true;
     let mut redraw = false;
-    let mut refresh_at: [Option<u64>; 2] = [None; 2];
     let mut dropped = 0u32;
     let mut ticks = 0u32;
     let mut buf = [0u8; 128];
@@ -277,7 +278,6 @@ async fn main(spawner: Spawner) {
             push = Push::new(PipeOut(&PUSH.to_push));
             let _ = push.clear_all();
             redraw = true;
-            refresh_at = REFRESH_AFTER.map(|after| Some(now_us + after.as_micros()));
             if core::mem::take(&mut notice_due) {
                 if let Some(text) = update::boot_notice() {
                     app.notify(text);
@@ -285,13 +285,6 @@ async fn main(spawner: Spawner) {
                     app.notify("Restarted after a crash - details on the USB console");
                 }
             }
-        }
-        if let Some(due) = refresh_at.iter_mut().find(|at| at.is_some_and(|at| now_us >= at)) {
-            // Send everything once more (see REFRESH_AFTER): forget what was
-            // sent, the next render then repeats all of it.
-            *due = None;
-            push = Push::new(PipeOut(&PUSH.to_push));
-            redraw = true;
         }
         green.set_level(PUSH.is_online().into());
 
@@ -320,6 +313,9 @@ async fn main(spawner: Spawner) {
         }
 
         ticks += 1;
+        if ticks.is_multiple_of(REFRESH_TICKS) && PUSH.is_online() {
+            push.refresh(REFRESH_ITEMS);
+        }
         if ticks.is_multiple_of(20_000) {
             // Every 10 s: enough to see trouble, not enough to be noise.
             let usb = PUSH.stats.take();

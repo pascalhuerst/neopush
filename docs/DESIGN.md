@@ -148,9 +148,8 @@ into external RAM (the Axoloti board has SDRAM). To be decided with the board.
 - **Menus with more than eight items page sideways with Left / Right**
   (the same keys that page through steps in the note view). The arrow LEDs
   light only when there is a page in that direction and the title bar shows
-  the page, e.g. `SETUP 1/2`. Same rule for every full-display menu. Not
-  built yet: no menu has a ninth item so far; it comes with the first one
-  that does.
+  the page, e.g. `SETUP 1/2`. Same rule for every full-display menu. The
+  setup screen is the first to use it (settings / track types).
 
 ### The display cannot do bold / inverse
 
@@ -253,17 +252,25 @@ Project view (Browse button)
 | Tap | Load that project (at the next bar line while playing). An empty slot gives an empty project. If the current project has unsaved edits the title shows it, the first tap only warns, and a second tap on the same pad loads. A Bank Select from outside always loads |
 | Shift + tap | Save the current project into that slot; it becomes the current slot |
 
-Setup screen (Device button)
+Setup screen (Device button), two pages turned with Left / Right
+
+Page 1, settings:
 
 | Control | Function |
 |---|---|
 | Encoder 1 | Control channel 1–16 for Program Change, Bank Select and control CCs |
 | Encoder 2 | Switch: when pattern, scene and project changes apply — Bar, Beat or Instant |
 | Encoder 3 | Clock source: Internal (master) or External (slave). Not stored |
-| Encoder 4 | Notes: colour of notes on the step pads, any of the 14 hues (default yellow). Louder notes are brighter, in three levels |
+| Encoder 4 | Notes: colour of notes on the step pads, any of the 14 hues (default yellow) |
 | Encoder 5 | Grid: brightness of empty steps. Dark = empty steps off, beat markers faint (default); Even = all faint, no beat markers; Bright = faint, beat markers half bright |
 | Encoder 6 | Velocity: Dimmed = softer notes are dimmer on the step pads (three levels, default); Full = every note at full brightness |
 | Top pad row | Preview of eight steps: beat marker, loud / medium / soft note, beat marker, empty, playhead on a note, empty |
+| Title | Page, and what the app runs on (board and firmware build on the Axoloti) |
+
+Page 2, track types:
+
+| Control | Function |
+|---|---|
 | Lower display buttons | Track type drum ↔ melodic. Only for a track whose patterns are all empty |
 
 Control channel, switch timing and the pad colours are device settings: saved when the setup
