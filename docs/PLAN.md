@@ -141,7 +141,7 @@ To verify on hardware (new in this round)
 - [ ] Browse after an edit: title shows "unsaved edits", first tap warns, second tap loads
 - [ ] Device: encoders 1/2 change control channel and switch timing; lower buttons flip empty tracks between Drum and Melodic
 - [ ] Settings survive a restart of `neopush`
-- [ ] Session view while playing: the mute row fills left to right once per bar (bright = passed, dim = to come), muted tracks stay red; a pattern switch lands when it wraps
+- [ ] Note and session view while playing: the mute row fills left to right once per bar (bright = passed, dim = to come), muted tracks stay red; a pattern switch lands when it wraps
 - [ ] Setup: encoder 4 changes the note colour, encoder 5 the grid brightness; the top pad row previews both; notes on the step pads follow
 
 - [x] Generator on melodic tracks (first version): 8 parameters, seed, evolve, drop notes, freeze
@@ -177,7 +177,7 @@ hardware checklist per stage are in `docs/AXOLOTI.md`.
 - [x] Rollback of a bad update confirmed on the board (it happened: crashing build, previous firmware came back)
 - [x] Stage 3: SDRAM, sequencer state placed in it
 - [x] Stage 4: firmware binary `neopush` running `neopush-core::app` unchanged (owner: "seems to work fine"; detailed checks in AXOLOTI.md still open)
-- [ ] Stage 5: projects and settings on the SD card (built, to be confirmed; checklist in AXOLOTI.md)
+- [x] Stage 5: projects and settings on the SD card (owner: storing and loading projects works; remaining checks in AXOLOTI.md)
 - [ ] Later: CV / gate outputs
 
 ## Open questions for the owner

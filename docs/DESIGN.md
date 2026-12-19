@@ -226,7 +226,7 @@ Session view
 |---|---|
 | Pads | Column = track, row = pattern 1–8 (1 at the top). Tap = switch that track to that pattern. Green = active, white = waiting for the bar line, track colour = has notes, grey = empty |
 | Scene column | Scene 1–8: switch every track to that pattern number. Green = all tracks on it, yellow = waiting |
-| Mute row | Still mutes. While playing its brightness is a progress bar of the current bar (one button per eighth note, filling left to right); green / red still tells unmuted / muted. Switches happen when it wraps |
+| Mute row | Mutes, as in the note view. While playing its brightness is a progress bar of the current bar in both views (one button per eighth note, filling left to right); green / red still tells unmuted / muted. Switches happen when it wraps |
 | Duplicate + pad | Copy the track's active pattern into that slot |
 | Delete + pad | Clear that pattern |
 

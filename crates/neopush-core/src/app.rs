@@ -1530,7 +1530,7 @@ impl App {
         for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
             push.set_button(button, dim_if(melodic))?;
         }
-        let bar = if session { self.bar_progress() } else { None };
+        let bar = self.bar_progress();
         for i in 0..TRACKS {
             let other = &self.seq.tracks[i];
             let color = kind_color(other.kind());
@@ -1543,8 +1543,8 @@ impl App {
             } else {
                 let mute_color = if other.muted { BiColor::Red } else { BiColor::Green };
                 let mute = match bar {
-                    // Session view while playing: the row fills up over the
-                    // bar; the colour still tells which tracks are muted.
+                    // While playing the row fills up over the bar; the
+                    // colour still tells which tracks are muted.
                     Some(now) if i <= now => BiLed::on(mute_color),
                     Some(_) => BiLed::dim(mute_color),
                     None if other.muted => BiLed::dim(BiColor::Red),
@@ -2151,7 +2151,7 @@ mod tests {
     }
 
     #[test]
-    fn session_view_shows_bar_progress_on_the_mute_row() {
+    fn mute_row_shows_bar_progress_while_playing() {
         let mut app = App::new();
         let mut out = Capture::default();
         let led = |app: &App, i: u8| {
@@ -2174,8 +2174,13 @@ mod tests {
         run(&mut app, &mut out, 1_100_500, 2_100_000); // into the next bar
         assert_eq!(app.bar_progress(), Some(0));
         assert!(app.take_dirty(), "progress redraws");
-        // The note view keeps the plain mute state.
+        // The note view shows the same bar.
         button(&mut app, &mut out, Button::Session);
+        assert_eq!(led(&app, 0), Some(BiLed::on(BiColor::Green).value()));
+        assert_eq!(led(&app, 5), Some(BiLed::dim(BiColor::Green).value()));
+        assert_eq!(led(&app, 7), Some(BiLed::dim(BiColor::Red).value()));
+        // Stopped: plain mute state again.
+        button(&mut app, &mut out, Button::Play);
         assert_eq!(led(&app, 5), Some(BiLed::on(BiColor::Green).value()));
     }
 

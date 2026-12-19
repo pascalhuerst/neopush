@@ -96,7 +96,7 @@ the board runs from a DC supply.
 | 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
 | 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | verified |
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | runs on the board; clock, hot-plug and drop counter not yet checked one by one |
-| 5 | Projects and settings on the SD card (`Storage` trait) | `neopush` | built |
+| 5 | Projects and settings on the SD card (`Storage` trait) | `neopush` | storing and loading verified |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
 | side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
@@ -311,10 +311,10 @@ MIDI out, console open):
 
 Stage 5, `./flash.sh neopush` with a FAT formatted SD card in the slot:
 
-- [ ] Console prints `card: N MB, 0 projects` shortly after `neopush: running`.
-- [ ] Browse, Shift + tap a pad: "Project saved", console prints
+- [x] Console prints `card: N MB, 0 projects` shortly after `neopush: running`.
+- [x] Browse, Shift + tap a pad: "Project saved", console prints
       `card: stored slot 0 (N bytes) in T ms`, the pad turns green.
-- [ ] Power-cycle: the console shows `1 projects`, the pad is blue, a tap
+- [x] Power-cycle: the console shows `1 projects`, the pad is blue, a tap
       loads the project back.
 - [ ] Change something on the setup screen (Device), leave it, power-cycle:
       the setting is still there.
@@ -326,6 +326,12 @@ Stage 5, `./flash.sh neopush` with a FAT formatted SD card in the slot:
       Put it back: `card: N MB, M projects` and the pads show the projects.
 - [ ] In the laptop the card shows `NEOPUSH/PROJ01.NPP`; copied to
       `~/.local/share/neopush/projects/project-01.npp` the Linux app loads it.
+
+Power-up (board and Push powered together):
+
+- [ ] After a power cycle every button that should be lit is lit without
+      touching it (Shift, Session, ... dim). They were dark until pressed;
+      the Push state is now sent again 1.5 s and 4 s after it attaches.
 
 Updates (after one `./flash.sh push-test` in ROM mode):
 

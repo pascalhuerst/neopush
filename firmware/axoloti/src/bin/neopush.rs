@@ -43,6 +43,12 @@ bind_interrupts!(struct Irqs {
 /// comes from the timestamps, this only bounds the jitter.
 const TICK: Duration = Duration::from_micros(500);
 
+/// A Push that is powered up together with the board answers on USB before
+/// it is ready to show things: LEDs set in its first moments stayed dark
+/// (seen on buttons that never change, like Shift and Session, until they
+/// were pressed). So everything is sent again a little later, twice.
+const REFRESH_AFTER: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(4)];
+
 static DIN_TX: MidiPipe<1024> = MidiPipe::new();
 static DIN_RX: MidiPipe<256> = MidiPipe::new();
 static PUSH: pushusb::Link<4096, 512> = pushusb::Link::new();
@@ -205,6 +211,7 @@ async fn main(spawner: Spawner) {
     // Set when the Push has to be redrawn: after it was attached, and when
     // a redraw did not fit into the output queue and must be continued.
     let mut redraw = false;
+    let mut refresh_at: [Option<u64>; 2] = [None; 2];
     let mut dropped = 0u32;
     let mut ticks = 0u32;
     let mut buf = [0u8; 128];
@@ -220,6 +227,14 @@ async fn main(spawner: Spawner) {
             // believe its LEDs and display look like and draw from scratch.
             push = Push::new(PipeOut(&PUSH.to_push));
             let _ = push.clear_all();
+            redraw = true;
+            refresh_at = REFRESH_AFTER.map(|after| Some(now_us + after.as_micros()));
+        }
+        if let Some(due) = refresh_at.iter_mut().find(|at| at.is_some_and(|at| now_us >= at)) {
+            // Send everything once more (see REFRESH_AFTER): forget what was
+            // sent, the next render then repeats all of it.
+            *due = None;
+            push = Push::new(PipeOut(&PUSH.to_push));
             redraw = true;
         }
         green.set_level(PUSH.is_online().into());
