@@ -155,8 +155,8 @@ heap.
 - Console: `card: N MB, M projects` when a card is mounted, one line per
   fetch and store with its duration, `card: gone` when it disappears.
 
-The firmware image grew from 165 kB to 289 kB with this (the partition is
-384 kB). If space gets tight this is the first place to look.
+The firmware image grew from 165 kB to 289 kB with this; with the full
+generator it is 306 kB (the partition is 384 kB). If space gets tight this is the first place to look.
 
 Stage 6: without a laptop there is no console, so what matters about a
 start is also put on the Push display:

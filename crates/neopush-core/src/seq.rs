@@ -709,14 +709,30 @@ impl Sequencer {
                             PatternData::Melodic(p) => p.steps[index],
                             PatternData::Drum(_) => MelodicStep::EMPTY,
                         };
-                        if due(&ms.step) && chance(ms.step.probability) {
-                            let moved = |pitch: Pitch| {
-                                if transpose == 0 || pitch.is_none() {
-                                    return pitch;
+                        let moved = |pitch: Pitch| {
+                            if transpose == 0 || pitch.is_none() {
+                                return pitch;
+                            }
+                            let position = pitch.octave() as i32 * scale.len() as i32 + pitch.degree() as i32;
+                            scale.pitch_at(position + transpose).unwrap_or(Pitch::NONE)
+                        };
+                        // A generated step can be a burst of hits spread
+                        // over its slot (generated steps are never early).
+                        let burst = match &pattern.data {
+                            PatternData::Generative(g) if !ms.step.is_empty() => g.ratchet_at(index) as i32,
+                            _ => 1,
+                        };
+                        if burst > 1 {
+                            let shift = (if index % 2 == 1 { swing } else { 0 } + ms.step.nudge as i32).clamp(0, tps - 1);
+                            let span = tps - shift;
+                            let hit = !early && (0..burst).any(|k| offset == shift + k * span / burst);
+                            if hit && chance(ms.step.probability) {
+                                let ticks = (span / burst / 2).max(1) as u16;
+                                for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(moved(pitch))) {
+                                    fire(t, *output, voices, note, ms.step.velocity, ticks, &mut out);
                                 }
-                                let position = pitch.octave() as i32 * scale.len() as i32 + pitch.degree() as i32;
-                                scale.pitch_at(position + transpose).unwrap_or(Pitch::NONE)
-                            };
+                            }
+                        } else if due(&ms.step) && chance(ms.step.probability) {
                             for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(moved(pitch))) {
                                 fire(t, *output, voices, note, ms.step.velocity, note_ticks(&ms.step), &mut out);
                             }
@@ -834,6 +850,34 @@ mod tests {
         assert_eq!(Some(first_note(&mut seq)), scale.midi(scale.pitch_at(3 * scale.len() as i32 + 2).unwrap()));
         seq.transpose = -(scale.len() as i8);
         assert_eq!(first_note(&mut seq), plain - 12, "a whole scale down is an octave");
+    }
+
+    #[test]
+    fn generated_ratchets_play_as_bursts_inside_the_step() {
+        let mut seq = Box::new(Sequencer::new());
+        let t = (0..TRACKS).find(|&t| seq.tracks[t].kind() == TrackKind::Melodic).unwrap();
+        let mut g = GenPattern::new(28, 9);
+        g.pulses = 16;
+        g.ratchet = 100; // every step is a burst
+        seq.tracks[t].pat_mut().length = 16;
+        seq.tracks[t].pat_mut().data = PatternData::Generative(g);
+        seq.refresh_generated();
+        let PatternData::Generative(g) = &seq.tracks[t].pat().data else { panic!() };
+        let hits: Vec<u32> = (0..16).map(|s| g.ratchet_at(s) as u32).collect();
+        assert!(hits.iter().all(|&h| (2..=4).contains(&h)));
+        seq.start();
+        let events = run(&mut seq, 16 * TICKS_PER_STEP);
+        let on = ons(&events);
+        assert_eq!(on.len() as u32, hits.iter().sum::<u32>(), "one note per hit");
+        for (step, &h) in hits.iter().enumerate() {
+            let start = step as u32 * TICKS_PER_STEP;
+            let inside: Vec<u32> = on.iter().copied().filter(|&tick| (start..start + TICKS_PER_STEP).contains(&tick)).collect();
+            assert_eq!(inside.len() as u32, h, "step {step}");
+            assert_eq!(inside[0], start, "the first hit is on the grid");
+        }
+        // Every hit ends before the next one starts.
+        let offs = events.iter().filter(|e| e.2 == 0).count();
+        assert_eq!(offs, on.len());
     }
 
     #[test]

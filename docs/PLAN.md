@@ -158,7 +158,22 @@ To verify on hardware (new in this round)
 - [ ] Is the result musically useful? What is missing first?
 
 Next steps
-- [ ] Richer generation (see DESIGN.md) - driven by what the first version lacks in practice
+
+Printable test sheet for the open hardware checks below: `docs/testsheet/testsheet.pdf`
+(source `testsheet.tex`, rebuild with `pdflatex testsheet.tex`). Keep it in step with this list.
+
+- [ ] Richer generation, in five steps (owner wants all of them):
+  - [x] Shaping: velocity, accent, velocity variation, note length, length variation (second generator page, In / Out)
+  - [x] Phrasing: rests, repeats, ratchets (same page, encoders 6–8)
+  - [x] Motifs: a figure that repeats, varies and moves in sequence (third generator page)
+  - [x] Chords: a share of the notes, 2–4 notes in scale thirds
+  - [x] Call and response between two tracks: Role and Phrase (the answer does not imitate the call; imitation is open)
+- [ ] Hardware: generator on, Out shows `GENERATOR 2/3 SHAPE`; Velocity / Accent change the brightness of the generated notes and what is heard; Len Var makes some notes short and some held; In goes back
+- [ ] Hardware: Rests leaves fixed holes, Repeat doubles notes, Ratchet plays audible bursts that stay inside their step also at fast tempo and with swing
+- [ ] Hardware: Out twice shows `GENERATOR 3/3 MOTIF`; Motif 4 makes a four-note figure that is heard (and seen on the pads) again and again, Variatn changes single notes of the repetitions, Sequence moves each repetition up or down
+- [ ] Hardware: Chords 100 % stacks 3 notes on every generated note (pads show them), Size 2 / 4 changes it
+- [ ] Hardware: two generated patterns of 32 steps on tracks 5 and 6, Role Call and Answer, Phrase 16: they alternate bar by bar and never sound together
+- [ ] Hardware: a project saved before this firmware still loads; a project with motif settings comes back the same after a power cycle
 - [x] Mark modified parameters on the display (step edit: name in capitals)
 - [x] More CCs for the Drop: swing (28), transpose (29), track density (30–37); generator parameters still open
 - [ ] Hardware: from the Drop or a controller on the control channel, CC 30 thins out track 1, CC 29 moves the melodic tracks in key, CC 28 changes swing

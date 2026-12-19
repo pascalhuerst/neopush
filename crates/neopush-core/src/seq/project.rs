@@ -8,8 +8,10 @@ use super::*;
 use crate::hal::Storage;
 use crate::scale::ScaleKind;
 
-/// Current format. Version 1 (no generative patterns) is still readable.
-const MAGIC: &[u8; 4] = b"NPP2";
+/// Current format. Version 1 (no generative patterns) and version 2
+/// (generator without the later parameters) are still readable.
+const MAGIC: &[u8; 4] = b"NPP3";
+const MAGIC_V2: &[u8; 4] = b"NPP2";
 const MAGIC_V1: &[u8; 4] = b"NPP1";
 const TAG_MELODIC: u8 = 0;
 const TAG_GENERATIVE: u8 = 1;
@@ -130,6 +132,12 @@ pub fn save<St: Storage>(seq: &Sequencer, bpm_tenths: u16, slot: u8, storage: &m
                     w.put(&g.seed.to_le_bytes())?;
                     w.put(&g.muted.to_le_bytes())?;
                     w.put(&g.mutations)?;
+                    // Later parameters: a count, then the values. A reader
+                    // takes what it knows and skips the rest, so adding
+                    // parameters needs no new format version.
+                    let extra = g.extra();
+                    w.put(&[extra.len() as u8])?;
+                    w.put(&extra)?;
                 }
                 PatternData::Melodic(p) => {
                     w.put(&[TAG_MELODIC])?;
@@ -174,7 +182,8 @@ fn read_into<St: Storage>(seq: &mut Sequencer, r: &mut Reader<'_, St>) -> Result
         *byte = r.u8()?;
     }
     let version = match &magic {
-        m if m == MAGIC => 2,
+        m if m == MAGIC => 3,
+        m if m == MAGIC_V2 => 2,
         m if m == MAGIC_V1 => 1,
         _ => return Err(LoadError::Format),
     };
@@ -221,6 +230,17 @@ fn read_into<St: Storage>(seq: &mut Sequencer, r: &mut Reader<'_, St>) -> Result
                     }
                     for mutation in g.mutations.iter_mut() {
                         *mutation = r.u8()?;
+                    }
+                    if version >= 3 {
+                        let mut extra = [0u8; generate::EXTRA];
+                        let count = r.u8()? as usize;
+                        for i in 0..count {
+                            let value = r.u8()?;
+                            if let Some(slot) = extra.get_mut(i) {
+                                *slot = value;
+                            }
+                        }
+                        g.set_extra(&extra[..count.min(generate::EXTRA)]);
                     }
                     pattern.data = PatternData::Generative(g);
                 }
@@ -310,6 +330,7 @@ pub(crate) mod tests {
         let mut g = GenPattern::new(30, 0xDEAD_BEEF);
         g.pulses = 7;
         g.evolve = 40;
+        g.set_extra(&[71, 13, 17, 6, 19, 23, 29, 31, 4, 37, 9, 41, 2, 2, 8]);
         g.toggle_mute(63);
         g.mutations[3] = 9;
         seq.tracks[5].patterns[2].data = PatternData::Generative(g);
@@ -343,6 +364,39 @@ pub(crate) mod tests {
         // Saving the loaded project gives identical bytes.
         save(&loaded, 1337, 5, &mut storage).unwrap();
         assert_eq!(storage.slots[&4], storage.slots[&5]);
+    }
+
+    #[test]
+    fn version_2_projects_still_load() {
+        // A version 2 file is a version 3 file without the block of later
+        // generator parameters (a count and that many values).
+        let seq = sample();
+        let mut storage = MemStorage::default();
+        save(&seq, 1200, 0, &mut storage).unwrap();
+        let v3 = storage.slots[&0].clone();
+        let PatternData::Generative(original) = &seq.tracks[5].patterns[2].data else { panic!() };
+        let mut block = vec![generate::EXTRA as u8];
+        block.extend_from_slice(&original.extra());
+        let at = v3.windows(block.len()).position(|w| w == &block[..]).expect("the block is in the file");
+        let mut v2 = b"NPP2".to_vec();
+        v2.extend_from_slice(&v3[4..at]);
+        v2.extend_from_slice(&v3[at + block.len()..]);
+        storage.slots.insert(1, v2);
+        let mut loaded = Box::new(Sequencer::new());
+        assert_eq!(load(&mut loaded, 1, &mut storage).unwrap(), Some(1200));
+        let PatternData::Generative(g) = &loaded.tracks[5].patterns[2].data else { panic!() };
+        assert_eq!((g.pulses, g.evolve), (7, 40), "what version 2 had is there");
+        assert_eq!(g.extra(), GenPattern::new(0, 0).extra(), "the later parameters have their defaults");
+        // And a reader skips parameters it does not know yet.
+        let mut newer = v3[..at].to_vec();
+        newer.push(generate::EXTRA as u8 + 2);
+        newer.extend_from_slice(&original.extra());
+        newer.extend_from_slice(&[99, 98]);
+        newer.extend_from_slice(&v3[at + block.len()..]);
+        storage.slots.insert(2, newer);
+        assert_eq!(load(&mut loaded, 2, &mut storage).unwrap(), Some(1200));
+        let PatternData::Generative(g) = &loaded.tracks[5].patterns[2].data else { panic!() };
+        assert_eq!(g.extra(), original.extra());
     }
 
     #[test]
