@@ -166,8 +166,11 @@ enum Screen {
     Setup,
 }
 
-/// Pages of the setup screen (Left / Right).
+/// Pages of the setup screen (Left / Right, or In / Out).
 const SETUP_PAGES: u8 = 2;
+/// Pages of the generator screen (In / Out: Left / Right page the steps there).
+const GEN_PAGES: u8 = 2;
+const COARSE_GEN_LENGTH: &[i32] = &[1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 
 /// Storage slot holding the device settings (not a project).
 pub const SETTINGS_SLOT: u8 = 255;
@@ -276,6 +279,8 @@ pub struct App {
     /// state once the gesture has changed that pattern.
     before_pattern: Pattern,
     before_key: Option<(u8, u8)>,
+    /// Page of the generator screen: 0 = notes, 1 = shape.
+    gen_page: u8,
     /// Page of the setup screen: 0 = settings, 1 = track types.
     setup_page: u8,
     /// Colour of notes on the step pads: index into [`Rgb::HUES`].
@@ -343,6 +348,7 @@ impl App {
             undo_key: None,
             before_pattern: Pattern::new(TrackKind::Drum),
             before_key: None,
+            gen_page: 0,
             setup_page: 0,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
@@ -503,9 +509,14 @@ impl App {
                     self.seq.tracks[self.track].pat_mut().resolution = scene_resolution(i as usize);
                     self.modified = true;
                 }
-                // Menus with more than one page: the arrows turn the pages.
-                Button::Left if self.view == View::Setup => self.setup_page = 0,
-                Button::Right if self.view == View::Setup => self.setup_page = SETUP_PAGES - 1,
+                // Menus with more than one page: In / Out turn the pages, and
+                // so do the arrows where they have no other job.
+                Button::Left | Button::In if self.view == View::Setup => self.setup_page = self.setup_page.saturating_sub(1),
+                Button::Right | Button::Out if self.view == View::Setup => {
+                    self.setup_page = (self.setup_page + 1).min(SETUP_PAGES - 1)
+                }
+                Button::In if self.screen() == Screen::Generator => self.gen_page = self.gen_page.saturating_sub(1),
+                Button::Out if self.screen() == Screen::Generator => self.gen_page = (self.gen_page + 1).min(GEN_PAGES - 1),
                 Button::Left => {
                     self.release_all_held(out)?;
                     self.page[self.track] = self.page[self.track].saturating_sub(1);
@@ -698,6 +709,17 @@ impl App {
         let length = pattern.length as i32;
         let PatternData::Generative(g) = &mut pattern.data else { return };
         let percent = |value: u8| adjust(fine, value as i32, delta, COARSE_PROBABILITY).clamp(0, 100) as u8;
+        if self.gen_page == 1 {
+            match encoder {
+                0 => g.velocity = adjust(fine, g.velocity as i32, delta, COARSE_VELOCITY).clamp(1, 127) as u8,
+                1 => g.accent = percent(g.accent),
+                2 => g.vel_var = percent(g.vel_var),
+                3 => g.length = adjust(fine, g.length as i32, delta, COARSE_GEN_LENGTH).clamp(1, 64) as u8,
+                4 => g.len_var = percent(g.len_var),
+                _ => {}
+            }
+            return;
+        }
         match encoder {
             0 => {
                 let new = adjust(fine, length, delta, COARSE_PATTERN_LENGTH);
@@ -1488,8 +1510,21 @@ impl App {
             }
             Screen::Generator => {
                 let Some(g) = self.generator() else { return };
-                let title = fmt_buf!(40, "GENERATOR  track {}  pattern {}", t + 1, track.active() + 1);
+                let page = if self.gen_page == 1 { "SHAPE" } else { "NOTES" };
+                let title =
+                    fmt_buf!(60, "GENERATOR {}/{} {}  track {}  pattern {}", self.gen_page + 1, GEN_PAGES, page, t + 1, track.active() + 1);
                 d.set_title(0, title.as_str());
+                if self.gen_page == 1 {
+                    cells(d, 1, &[
+                        ("Velocity", fmt_buf!(8, "{}", g.velocity)),
+                        ("Accent", fmt_buf!(8, "{}%", g.accent)),
+                        ("Vel Var", fmt_buf!(8, "{}%", g.vel_var)),
+                        ("Length", fmt_buf!(8, "{}.{:02} st", g.length / 4, (g.length % 4) * 25)),
+                        ("Len Var", fmt_buf!(8, "{}%", g.len_var)),
+                    ]);
+                    d.set_line(3, if message.is_empty() { "In = notes page   Len Var: some notes short, some held to the next" } else { message });
+                    return;
+                }
                 cells(d, 1, &[
                     ("Steps", fmt_buf!(8, "{}", track.pat().length)),
                     ("Pulses", fmt_buf!(8, "{}", g.pulses.min(track.pat().length as u8))),
@@ -1501,7 +1536,7 @@ impl App {
                     ("Chance", fmt_buf!(8, "{}%", g.chance)),
                 ]);
                 if message.is_empty() {
-                    d.set_line(3, "New = new melody   Fixed Length = freeze to notes   pad = drop note");
+                    d.set_line(3, "New = new melody  Fixed Length = freeze  pad = drop note  Out = shape");
                 } else {
                     d.set_line(3, message);
                 }
@@ -1690,6 +1725,13 @@ impl App {
             };
             push.set_button_bi(Button::Scene(i as u8), led)?;
         }
+        let (menu_page, menu_pages) = match self.screen() {
+            Screen::Setup => (self.setup_page, SETUP_PAGES),
+            Screen::Generator => (self.gen_page, GEN_PAGES),
+            _ => (0, 1),
+        };
+        push.set_button(Button::In, dim_if(menu_page > 0))?;
+        push.set_button(Button::Out, dim_if(menu_page + 1 < menu_pages))?;
         if self.view == View::Setup {
             push.set_button(Button::Left, dim_if(self.setup_page > 0))?;
             push.set_button(Button::Right, dim_if(self.setup_page + 1 < SETUP_PAGES))?;
@@ -2289,8 +2331,22 @@ mod tests {
 
         // On an empty melodic pattern the generator takes over the screen.
         button(&mut app, &mut out, Button::Automation);
-        assert!(title(&app, &mut d).contains(" GENERATOR  track 5  pattern 1 "));
+        assert!(title(&app, &mut d).contains(" GENERATOR 1/2 NOTES  track 5  pattern 1 "));
         assert_eq!(count(&app), 5, "default: five pulses");
+        // Out turns to the shape page: other parameters on the same encoders.
+        button(&mut app, &mut out, Button::Out);
+        assert!(title(&app, &mut d).contains(" GENERATOR 2/2 SHAPE "));
+        turn_coarse(&mut app, &mut out, 0, -1); // velocity 90 -> 80
+        turn_coarse(&mut app, &mut out, 1, 1); // accent 50 -> 66
+        let g = app.generator().unwrap();
+        assert_eq!((g.velocity, g.accent, g.pulses), (80, 66, 5));
+        assert_eq!(app.seq.tracks[4].pat().length, 32, "the notes page is not touched");
+        let first = (0..32).find(|&s| !g.step(s).step.is_empty()).unwrap();
+        assert_eq!((first, g.step(first).step.velocity), (0, 106), "the melody follows at once: 80 plus 66 % of the accent");
+        turn_coarse(&mut app, &mut out, 0, 1);
+        turn_coarse(&mut app, &mut out, 1, -1);
+        button(&mut app, &mut out, Button::In);
+        assert!(title(&app, &mut d).contains(" GENERATOR 1/2 NOTES "));
         // Encoders 1-8 are the generator parameters.
         turn(&mut app, &mut out, 1, 3);
         assert_eq!(count(&app), 8);

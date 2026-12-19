@@ -150,6 +150,9 @@ into external RAM (the Axoloti board has SDRAM). To be decided with the board.
   light only when there is a page in that direction and the title bar shows
   the page, e.g. `SETUP 1/2`. Same rule for every full-display menu. The
   setup screen is the first to use it (settings / track types).
+  **In / Out** (next to the display) do the same and work everywhere; the
+  generator screen needs them, because Left / Right page through the steps
+  there. Their LEDs show whether there is a page in that direction.
 
 ### The display cannot do bold / inverse
 
@@ -201,6 +204,8 @@ generated melody can be frozen into notes in place.
 | Control | Function |
 |---|---|
 | Automation | Turn the generator on for the active pattern (must be empty). Lit while it is on |
+| In / Out | Turn between the two parameter pages, NOTES and SHAPE (Left / Right page through the steps here, as in every note view) |
+| **Page 1, NOTES** | |
 | Encoder 1 Steps | Pattern length |
 | Encoder 2 Pulses | Number of notes, spread evenly over the steps (euclidean) |
 | Encoder 3 Rotate | Shift the rhythm |
@@ -209,6 +214,12 @@ generated melody can be frozen into notes in place.
 | Encoder 6 Harmony | Share of notes pulled onto root, third or fifth of the scale |
 | Encoder 7 Evolve | Share of notes re-rolled each time the pattern loops (0 = fixed) |
 | Encoder 8 Chance | Chance of each note to play |
+| **Page 2, SHAPE** | |
+| Encoder 1 Velocity | Velocity of an ordinary note (1–127, default 90) |
+| Encoder 2 Accent | How much louder notes on the beat (every fourth step) are: 0 % = not at all, 100 % = +40 (default 50 %) |
+| Encoder 3 Vel Var | Random variation of the velocity from note to note, up to ±40 at 100 % |
+| Encoder 4 Length | Note length in steps (default 1.00) |
+| Encoder 5 Len Var | Share of notes with another length: half of them short (half the length), the others held until the next note |
 | New | New seed: another melody with the same settings |
 | Octave / Up / Down | Move the melody's register (and the view with it) |
 | Any pad in a note's column | Drop that note / bring it back (dropped notes show red) |
@@ -217,8 +228,8 @@ generated melody can be frozen into notes in place.
 The result is deterministic: parameters + seed + scale always give the same
 melody, and everything (including what Evolve has changed so far) is saved
 with the project. Generated notes are magenta on the grid; generative
-patterns are magenta in the session view. Velocity is fixed for now (accent
-on every fourth step), every note is one step long. The MIDI channel of the
+patterns are magenta in the session view. Shape parameters never change
+which notes are played, only how. The MIDI channel of the
 track cannot be changed while the generator screen is shown (all eight
 encoders are taken); set it before, or freeze first.
 

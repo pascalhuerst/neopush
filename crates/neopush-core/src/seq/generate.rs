@@ -24,6 +24,17 @@ pub struct GenPattern {
     pub evolve: u8,
     /// `0..=100`: chance of each note to play.
     pub chance: u8,
+    /// Shape: velocity of an ordinary note, `1..=127`.
+    pub velocity: u8,
+    /// Shape, `0..=100`: how much louder the notes on the beat are.
+    pub accent: u8,
+    /// Shape, `0..=100`: random variation of the velocity, note by note.
+    pub vel_var: u8,
+    /// Shape: note length in quarter steps, like a step's length.
+    pub length: u8,
+    /// Shape, `0..=100`: share of notes whose length differs: half of them
+    /// short (staccato), the others held until the next note (legato).
+    pub len_var: u8,
     /// Scale position of the lowest possible note.
     pub base: u8,
     pub seed: u32,
@@ -36,6 +47,11 @@ pub struct GenPattern {
 }
 
 pub const MAX_RANGE: u8 = 24;
+/// Largest velocity change by `accent` and by `vel_var`, at 100 %.
+const MAX_ACCENT: i32 = 40;
+const MAX_VEL_VAR: i32 = 40;
+/// Number of shape parameters in [`GenPattern::extra`].
+pub const EXTRA: usize = 5;
 
 fn hash(seed: u32, index: u32, mutation: u32) -> u32 {
     let mut x = seed ^ index.wrapping_mul(0x9E37_79B1) ^ mutation.wrapping_mul(0x85EB_CA6B);
@@ -62,12 +78,33 @@ impl GenPattern {
             harmony: 50,
             evolve: 0,
             chance: 100,
+            velocity: 90,
+            accent: 50,
+            vel_var: 0,
+            length: MelodicPattern::DEFAULT_LENGTH,
+            len_var: 0,
             base,
             seed,
             muted: 0,
             mutations: [0; MAX_STEPS],
             steps: [MelodicStep::EMPTY; MAX_STEPS],
         }
+    }
+
+    /// The parameters added after the first file format, in file order.
+    /// New ones are appended; old files simply have fewer.
+    pub fn extra(&self) -> [u8; EXTRA] {
+        [self.velocity, self.accent, self.vel_var, self.length, self.len_var]
+    }
+
+    /// Takes over as many of [`GenPattern::extra`] as `values` has.
+    pub fn set_extra(&mut self, values: &[u8]) {
+        let get = |i: usize, default: u8| values.get(i).copied().unwrap_or(default);
+        self.velocity = get(0, self.velocity).clamp(1, 127);
+        self.accent = get(1, self.accent).min(100);
+        self.vel_var = get(2, self.vel_var).min(100);
+        self.length = get(3, self.length).max(1);
+        self.len_var = get(4, self.len_var).min(100);
     }
 
     /// The generated note of a step (also present when the step is muted).
@@ -106,10 +143,13 @@ impl GenPattern {
         let max_jump = 1 + self.contour.min(100) as i32 * (range - 1) / 100;
         let mut position = 0i32; // start on the lowest note, the root by default
         let mut pulse = 0u32;
-        for step in 0..length {
-            // Euclidean rhythm, rotated.
+        // Euclidean rhythm, rotated.
+        let has_pulse = |step: usize| {
             let shifted = (step + length - self.rotate as usize % length) % length;
-            if (shifted * pulses) % length >= pulses {
+            (shifted * pulses) % length < pulses
+        };
+        for step in 0..length {
+            if !has_pulse(step) {
                 continue;
             }
             let h = hash(self.seed, pulse, self.mutations[pulse as usize] as u32);
@@ -127,8 +167,27 @@ impl GenPattern {
                     .unwrap_or(position);
             }
             let Some(pitch) = scale.pitch_at(self.base as i32 + note) else { continue };
-            let velocity = if step % 4 == 0 { 110 } else { 90 };
-            let mut params = Step::new(velocity, MelodicPattern::DEFAULT_LENGTH);
+            // Shape. Its random numbers are independent of the pitch's, so
+            // turning a shape parameter never changes the notes.
+            let shape = hash(self.seed ^ 0x5A17_E000, pulse - 1, self.mutations[pulse as usize - 1] as u32);
+            let mut velocity = self.velocity as i32;
+            if step % 4 == 0 {
+                velocity += self.accent.min(100) as i32 * MAX_ACCENT / 100;
+            }
+            let spread = self.vel_var.min(100) as i32 * MAX_VEL_VAR / 100;
+            velocity += (shape % (2 * spread as u32 + 1)) as i32 - spread;
+            let mut note_length = self.length.max(1) as u32;
+            if (shape >> 8) % 100 < self.len_var as u32 {
+                if (shape >> 16) & 1 == 0 {
+                    note_length = (note_length / 2).max(1);
+                } else {
+                    // Legato: hold until the next note (which may be the
+                    // first one again, after the loop point).
+                    let gap = (1..=length).find(|&d| has_pulse((step + d) % length)).unwrap_or(length);
+                    note_length = (gap as u32 * 4).min(255);
+                }
+            }
+            let mut params = Step::new(velocity.clamp(1, 127) as u8, note_length as u8);
             params.probability = self.chance.min(100);
             self.steps[step] = MelodicStep { step: params, pitches: [pitch, Pitch::NONE, Pitch::NONE, Pitch::NONE] };
         }
@@ -220,6 +279,51 @@ mod tests {
         g.harmony = 100;
         g.generate(32, &C_MINOR);
         assert!(notes(&g, 32, &C_MINOR).iter().all(|n| matches!(n.unwrap() % 12, 0 | 3 | 7)));
+    }
+
+    #[test]
+    fn shape_sets_velocity_and_length_without_touching_the_notes() {
+        let mut g = GenPattern::new(28, 5);
+        g.pulses = 8;
+        g.generate(16, &C_MINOR);
+        let melody = notes(&g, 16, &C_MINOR);
+        let velocities = |g: &GenPattern| (0..16).step_by(2).map(|s| g.step(s).step.velocity).collect::<Vec<_>>();
+        let lengths = |g: &GenPattern| (0..16).step_by(2).map(|s| g.step(s).step.length).collect::<Vec<_>>();
+        // The defaults are what the first generator did: 110 on the beat, 90 off it.
+        assert_eq!(velocities(&g), [110, 90, 110, 90, 110, 90, 110, 90]);
+        assert_eq!(lengths(&g), [MelodicPattern::DEFAULT_LENGTH; 8]);
+
+        g.velocity = 60;
+        g.accent = 0;
+        g.length = 2;
+        g.generate(16, &C_MINOR);
+        assert_eq!(velocities(&g), [60; 8]);
+        assert_eq!(lengths(&g), [2; 8]);
+
+        g.accent = 100;
+        g.generate(16, &C_MINOR);
+        assert_eq!(velocities(&g), [100, 60, 100, 60, 100, 60, 100, 60]);
+
+        g.accent = 0;
+        g.vel_var = 50;
+        g.generate(16, &C_MINOR);
+        let v = velocities(&g);
+        assert!(v.iter().all(|v| (40..=80).contains(v)), "within the spread: {v:?}");
+        assert!(v.iter().any(|&x| x != v[0]), "it varies: {v:?}");
+
+        g.len_var = 100;
+        g.generate(16, &C_MINOR);
+        let l = lengths(&g);
+        assert!(l.iter().all(|&x| x == 1 || x == 8), "short, or held to the next note two steps on: {l:?}");
+        assert!(l.contains(&1) && l.contains(&8), "{l:?}");
+
+        assert_eq!(notes(&g, 16, &C_MINOR), melody, "shaping never changes the pitches");
+        // The file representation round-trips; shorter (older) data keeps the rest.
+        let mut other = GenPattern::new(28, 5);
+        other.set_extra(&g.extra());
+        assert_eq!(other.extra(), g.extra());
+        other.set_extra(&[33]);
+        assert_eq!((other.velocity, other.vel_var), (33, 50));
     }
 
     #[test]

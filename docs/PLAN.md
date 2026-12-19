@@ -158,7 +158,13 @@ To verify on hardware (new in this round)
 - [ ] Is the result musically useful? What is missing first?
 
 Next steps
-- [ ] Richer generation (see DESIGN.md) - driven by what the first version lacks in practice
+- [ ] Richer generation, in five steps (owner wants all of them):
+  - [x] Shaping: velocity, accent, velocity variation, note length, length variation (second generator page, In / Out)
+  - [ ] Phrasing: rests, repeats, ratchets
+  - [ ] Motifs: a figure that repeats and varies
+  - [ ] Chords
+  - [ ] Call and response between two tracks
+- [ ] Hardware: generator on, Out shows `GENERATOR 2/2 SHAPE`; Velocity / Accent change the brightness of the generated notes and what is heard; Len Var makes some notes short and some held; In goes back
 - [x] Mark modified parameters on the display (step edit: name in capitals)
 - [x] More CCs for the Drop: swing (28), transpose (29), track density (30–37); generator parameters still open
 - [ ] Hardware: from the Drop or a controller on the control channel, CC 30 thins out track 1, CC 29 moves the melodic tracks in key, CC 28 changes swing
