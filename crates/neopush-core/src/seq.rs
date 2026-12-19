@@ -365,6 +365,9 @@ struct Voice {
 pub struct Track {
     pub output: Output,
     pub muted: bool,
+    /// Performance control: thins the track out. Every step's probability
+    /// is scaled by this, `0..=100` percent. Not part of a project.
+    pub density: u8,
     pub patterns: [Pattern; PATTERNS],
     active: u8,
     /// Pattern to switch to at the next bar line.
@@ -379,6 +382,7 @@ impl Track {
         Self {
             output: Output::Midi { channel },
             muted: false,
+            density: 100,
             patterns: [
                 Pattern::new(kind), Pattern::new(kind), Pattern::new(kind), Pattern::new(kind),
                 Pattern::new(kind), Pattern::new(kind), Pattern::new(kind), Pattern::new(kind),
@@ -472,6 +476,9 @@ pub struct Sequencer {
     pub scale: Scale,
     /// Delay of every second step in ticks, `0..=MAX_SWING`.
     pub swing: u8,
+    /// Performance control: moves every melodic note by this many scale
+    /// notes (it stays in the scale). Not part of a project.
+    pub transpose: i8,
     /// When pattern changes apply. A device setting, not part of the project.
     pub quantize: Quantize,
     playing: bool,
@@ -498,6 +505,7 @@ impl Sequencer {
             ],
             scale: DEFAULT_SCALE,
             swing: 0,
+            transpose: 0,
             quantize: Quantize::Bar,
             playing: false,
             tick: 0,
@@ -635,7 +643,8 @@ impl Sequencer {
             rng.set(x);
             x
         };
-        let chance = |probability: u8| probability >= 100 || (random() % 100) < probability as u32;
+        let transpose = self.transpose as i32;
+        let chance = |probability: u32| probability >= 100 || (random() % 100) < probability;
 
         for (t, track) in self.tracks.iter_mut().enumerate() {
             let t = t as u8;
@@ -644,7 +653,9 @@ impl Sequencer {
                 track.cued = None;
                 track.origin = self.tick;
             }
-            let Track { output, muted, patterns, active, origin, voices, .. } = track;
+            let Track { output, muted, patterns, active, origin, voices, density, .. } = track;
+            let density = (*density).min(100) as u32;
+            let chance = |probability: u8| chance(probability.min(100) as u32 * density / 100);
             // Note offs first so a retrigger on the same tick works.
             for voice in voices.iter_mut().filter(|v| v.left > 0) {
                 voice.left -= 1;
@@ -699,7 +710,14 @@ impl Sequencer {
                             PatternData::Drum(_) => MelodicStep::EMPTY,
                         };
                         if due(&ms.step) && chance(ms.step.probability) {
-                            for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(pitch)) {
+                            let moved = |pitch: Pitch| {
+                                if transpose == 0 || pitch.is_none() {
+                                    return pitch;
+                                }
+                                let position = pitch.octave() as i32 * scale.len() as i32 + pitch.degree() as i32;
+                                scale.pitch_at(position + transpose).unwrap_or(Pitch::NONE)
+                            };
+                            for note in ms.pitches.iter().filter_map(|&pitch| scale.midi(moved(pitch))) {
                                 fire(t, *output, voices, note, ms.step.velocity, note_ticks(&ms.step), &mut out);
                             }
                         }
@@ -776,6 +794,46 @@ mod tests {
         drum(&mut seq, 0).step_mut(0, 3).nudge = 3;
         seq.start();
         assert_eq!(ons(&run(&mut seq, 96)), vec![0, 24 + 6, 48 - 5, 72 + 6 + 3]);
+    }
+
+    #[test]
+    fn density_and_transpose_are_performance_controls() {
+        let mut seq = Box::new(Sequencer::new());
+        // Density scales the probability of every step of a track.
+        for step in 0..16 {
+            *drum(&mut seq, 0).step_mut(0, step) = Step::new(100, 1);
+        }
+        seq.tracks[0].pat_mut().length = 16;
+        seq.start();
+        assert_eq!(ons(&run(&mut seq, 16 * TICKS_PER_STEP)).len(), 16);
+        seq.tracks[0].density = 0;
+        assert!(ons(&run(&mut seq, 16 * TICKS_PER_STEP)).is_empty());
+        seq.tracks[0].density = 50;
+        let n = ons(&run(&mut seq, 64 * TICKS_PER_STEP)).len();
+        assert!((16..48).contains(&n), "about half of 64 steps, got {n}");
+        seq.stop(|_| {});
+        seq.tracks[0].muted = true;
+
+        // Transpose moves melodic notes along the scale.
+        let melodic = (0..TRACKS).find(|&t| seq.tracks[t].kind() == TrackKind::Melodic).unwrap();
+        let scale = seq.scale;
+        let pitch = scale.pitch_at(3 * scale.len() as i32).unwrap();
+        seq.tracks[melodic].pat_mut().length = 4;
+        if let PatternData::Melodic(p) = &mut seq.tracks[melodic].pat_mut().data {
+            p.steps[0].add(pitch, 100);
+        }
+        let first_note = |seq: &mut Sequencer| {
+            seq.start();
+            let events = run(seq, 4 * TICKS_PER_STEP);
+            seq.stop(|_| {});
+            events.iter().find(|e| e.2 > 0).map(|e| e.1).unwrap()
+        };
+        let plain = first_note(&mut seq);
+        assert_eq!(Some(plain), scale.midi(pitch));
+        seq.transpose = 2;
+        assert_eq!(Some(first_note(&mut seq)), scale.midi(scale.pitch_at(3 * scale.len() as i32 + 2).unwrap()));
+        seq.transpose = -(scale.len() as i8);
+        assert_eq!(first_note(&mut seq), plain - 12, "a whole scale down is an octave");
     }
 
     #[test]

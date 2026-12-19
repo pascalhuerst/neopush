@@ -20,6 +20,16 @@ use crate::seq::{
 
 /// First of the eight CCs (one per track) that mute tracks from outside.
 pub const CC_TRACK_MUTE: u8 = 20;
+/// Swing from outside: 0-127 covers no swing to the maximum.
+pub const CC_SWING: u8 = 28;
+/// Transpose of all melodic tracks in scale notes: 64 = none, 65 = one up,
+/// 63 = one down, up to two octaves of a seven note scale either way.
+pub const CC_TRANSPOSE: u8 = 29;
+/// First of the eight CCs (one per track) for density: 127 = every step
+/// plays as programmed, 0 = none, in between steps are thinned out at random.
+pub const CC_TRACK_DENSITY: u8 = 30;
+/// Largest transpose in scale notes.
+const MAX_TRANSPOSE: i32 = 14;
 /// Bank Select MSB: selects the project slot (0-63), loaded at the next bar line.
 pub const CC_BANK_SELECT: u8 = 0;
 
@@ -905,6 +915,27 @@ impl App {
                 }
                 c if (CC_TRACK_MUTE..CC_TRACK_MUTE + TRACKS as u8).contains(&c) => {
                     self.seq.tracks[(c - CC_TRACK_MUTE) as usize].muted = value >= 64;
+                }
+                // Performance controls for snapshots and fades. A fade sends a
+                // stream of values: nothing here redraws or marks the project
+                // as edited unless something visible changed.
+                CC_SWING => {
+                    let swing = ((value as u32 * MAX_SWING as u32 + 63) / 127) as u8;
+                    if swing == self.seq.swing {
+                        return Ok(());
+                    }
+                    self.seq.swing = swing;
+                }
+                CC_TRANSPOSE => {
+                    let transpose = (value as i32 - 64).clamp(-MAX_TRANSPOSE, MAX_TRANSPOSE) as i8;
+                    if transpose == self.seq.transpose {
+                        return Ok(());
+                    }
+                    self.seq.transpose = transpose;
+                }
+                c if (CC_TRACK_DENSITY..CC_TRACK_DENSITY + TRACKS as u8).contains(&c) => {
+                    self.seq.tracks[(c - CC_TRACK_DENSITY) as usize].density = ((value as u32 * 100 + 63) / 127) as u8;
+                    return Ok(()); // not shown anywhere
                 }
                 _ => return Ok(()),
             },
@@ -1961,6 +1992,22 @@ mod tests {
         assert!(app.seq.tracks[2].muted);
         app.on_midi_in(&cc(CC_TRACK_MUTE + 2, 0), 0, &mut out).unwrap();
         assert!(!app.seq.tracks[2].muted);
+
+        // Performance controls.
+        app.on_midi_in(&cc(CC_SWING, 127), 0, &mut out).unwrap();
+        assert_eq!(app.seq.swing, MAX_SWING);
+        app.on_midi_in(&cc(CC_SWING, 0), 0, &mut out).unwrap();
+        assert_eq!(app.seq.swing, 0);
+        app.on_midi_in(&cc(CC_TRANSPOSE, 67), 0, &mut out).unwrap();
+        assert_eq!(app.seq.transpose, 3);
+        app.on_midi_in(&cc(CC_TRANSPOSE, 0), 0, &mut out).unwrap();
+        assert_eq!(app.seq.transpose, -14, "limited to two octaves");
+        app.on_midi_in(&cc(CC_TRANSPOSE, 64), 0, &mut out).unwrap();
+        assert_eq!(app.seq.transpose, 0);
+        app.on_midi_in(&cc(CC_TRACK_DENSITY + 7, 64), 0, &mut out).unwrap();
+        assert_eq!((app.seq.tracks[7].density, app.seq.tracks[0].density), (50, 100));
+        app.on_midi_in(&cc(CC_TRACK_DENSITY + 7, 127), 0, &mut out).unwrap();
+        assert_eq!(app.seq.tracks[7].density, 100);
 
         // Song Position is followed as a clock slave only.
         app.on_midi_in(&MidiMessage::SongPosition(8), 0, &mut out).unwrap();

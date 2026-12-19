@@ -160,7 +160,8 @@ To verify on hardware (new in this round)
 Next steps
 - [ ] Richer generation (see DESIGN.md) - driven by what the first version lacks in practice
 - [x] Mark modified parameters on the display (step edit: name in capitals)
-- [ ] More CCs for the Drop (density, swing, transpose, generator parameters)
+- [x] More CCs for the Drop: swing (28), transpose (29), track density (30–37); generator parameters still open
+- [ ] Hardware: from the Drop or a controller on the control channel, CC 30 thins out track 1, CC 29 moves the melodic tracks in key, CC 28 changes swing
 - [x] Undo / redo of the last pattern edit (one level, per gesture)
 - [ ] Hardware: tap a step, Undo removes it, Undo again restores it; Undo after turning an encoder restores the old value; the Undo button is lit only when there is something to undo
 

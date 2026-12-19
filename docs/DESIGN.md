@@ -245,7 +245,15 @@ External control (MIDI into `neopush in`)
 | Song Position | Moves the playhead (External clock only) |
 | Program Change 0–7 on the control channel (16) | Switch to scene 1–8, quantised as above |
 | CC 20–27 on the control channel | Mute (≥ 64) / unmute track 1–8 |
+| CC 28 on the control channel | Swing: 0 = none … 127 = maximum |
+| CC 29 on the control channel | Transpose all melodic tracks along the scale: 64 = none, 65 = one scale note up, 63 = one down, at most 14 either way (two octaves of a seven note scale). Drum tracks are not affected |
+| CC 30–37 on the control channel | Density of track 1–8: 127 = every step as programmed, 0 = silent, in between steps are left out at random (the step's own probability is scaled) |
 | CC 0 (Bank Select) 0–63 on the control channel | Load project 1–64 at the next bar line. A Program Change that follows selects the scene of the new project |
+
+Transpose and density are performance controls for snapshots and fades from
+outside: they are not stored in a project, a project load keeps them, and
+they are not shown on the Push yet. Swing from outside sets the project's
+swing, the same value as the swing encoder.
 
 Project view (Browse button)
 
@@ -352,8 +360,10 @@ checked):
 
 Status: items 1–3 below exist in a first form (clock slave, Song Position,
 Program Change = scene with bar quantisation, mute CCs) and item 4 too
-(Bank Select = project, swapped in at the bar line). Not built yet: the
-blinking "armed" display, the other CCs, and a selectable quantisation.
+(Bank Select = project, swapped in at the bar line). Item 5 has swing,
+transpose and per-track density (CC 28, 29, 30–37). Not built yet: the
+blinking "armed" display, CCs for the generator parameters, and showing
+transpose / density on the Push.
 
 So yes: Program Change is the right mechanism, it is what the Drop is built
 around. What neopush needs to be a good partner:
