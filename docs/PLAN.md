@@ -177,7 +177,7 @@ hardware checklist per stage are in `docs/AXOLOTI.md`.
 - [x] Rollback of a bad update confirmed on the board (it happened: crashing build, previous firmware came back)
 - [x] Stage 3: SDRAM, sequencer state placed in it
 - [x] Stage 4: firmware binary `neopush` running `neopush-core::app` unchanged (owner: "seems to work fine"; detailed checks in AXOLOTI.md still open)
-- [ ] Stage 5: projects on the SD card
+- [ ] Stage 5: projects and settings on the SD card (built, to be confirmed; checklist in AXOLOTI.md)
 - [ ] Later: CV / gate outputs
 
 ## Open questions for the owner

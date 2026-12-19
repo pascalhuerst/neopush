@@ -30,6 +30,8 @@ pub enum Stage {
     Running = 5,
     /// A clean, intended reset (after receiving an update).
     Resetting = 6,
+    /// Running, and in the middle of an SD card operation.
+    Card = 7,
 }
 
 /// How a run ended, as far as it could tell.
@@ -73,6 +75,7 @@ impl Record {
             4 => "creating the sequencer state",
             5 => "running",
             6 => "intended reset",
+            7 => "using the SD card",
             _ => "?",
         }
     }
@@ -89,6 +92,15 @@ impl Record {
     /// memory: doing it again would most likely just crash again.
     pub fn died_in_memory_setup(&self) -> bool {
         self.same_build && (2..=4).contains(&self.stage)
+    }
+}
+
+impl Record {
+    /// True if this same firmware went down in the middle of an SD card
+    /// operation (crash, or a hang ended by the watchdog). A card that does
+    /// that once will do it again on the next start.
+    pub fn died_using_card(&self) -> bool {
+        self.same_build && self.stage == Stage::Card as u32
     }
 }
 
@@ -121,6 +133,17 @@ pub fn take(name: &str) -> Option<Record> {
 pub fn stage(stage: Stage) {
     // SAFETY: see `slot`.
     unsafe { write_volatile(addr_of_mut!((*slot()).stage), stage as u32) }
+}
+
+/// Changes the stage from `from` to `to`; does nothing in any other stage
+/// (so a card operation that ends cannot undo "resetting").
+pub fn stage_from(from: Stage, to: Stage) {
+    // SAFETY: see `slot`.
+    unsafe {
+        if read_volatile(addr_of_mut!((*slot()).stage)) == from as u32 {
+            write_volatile(addr_of_mut!((*slot()).stage), to as u32);
+        }
+    }
 }
 
 /// Records why the run is ending. Callable from fault and panic handlers.

@@ -52,15 +52,30 @@ checksum = "46afbd2983a5d5a7bd740ccb198caf5b82f45c40c09c0eed36052d91cb92e719"
 
 [[package]]
 name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
+
+[[package]]
+name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
+name = "block-device-adapters"
+version = "0.2.0"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=7961cd4eb64de51818d8cdda991713784fa98366#7961cd4eb64de51818d8cdda991713784fa98366"
+dependencies = [
+ "aligned",
+ "block-device-driver",
+ "embedded-io-async",
+]
+
+[[package]]
 name = "block-device-driver"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c051592f59fe68053524b4c4935249b806f72c1f544cfb7abe4f57c3be258e"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=7961cd4eb64de51818d8cdda991713784fa98366#7961cd4eb64de51818d8cdda991713784fa98366"
 dependencies = [
  "aligned",
 ]
@@ -264,7 +279,7 @@ version = "0.6.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
 dependencies = [
  "aligned",
- "bitflags",
+ "bitflags 2.13.2",
  "cortex-m",
  "cortex-m-rt",
  "critical-section",
@@ -350,7 +365,7 @@ version = "0.7.0"
 source = "git+https://github.com/embassy-rs/embassy?rev=251511c33157cb886e1f4941aa7d9cde4a0951d3#251511c33157cb886e1f4941aa7d9cde4a0951d3"
 dependencies = [
  "aligned",
- "bitflags",
+ "bitflags 2.13.2",
  "block-device-driver",
  "document-features",
  "embassy-futures",
@@ -410,6 +425,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e9d2e857f87ac832df68fa498d18ddc679175cf3d2e4aa893988e5601baf9438"
 dependencies = [
  "nb 1.1.0",
+]
+
+[[package]]
+name = "embedded-fatfs"
+version = "0.1.0"
+source = "git+https://github.com/MabezDev/embedded-fatfs?rev=7961cd4eb64de51818d8cdda991713784fa98366#7961cd4eb64de51818d8cdda991713784fa98366"
+dependencies = [
+ "bitflags 1.3.2",
+ "embedded-io-async",
 ]
 
 [[package]]
@@ -586,6 +610,9 @@ checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 name = "neopush-axoloti"
 version = "0.1.0"
 dependencies = [
+ "aligned",
+ "block-device-adapters",
+ "block-device-driver",
  "cortex-m",
  "cortex-m-rt",
  "embassy-boot-stm32",
@@ -598,9 +625,11 @@ dependencies = [
  "embassy-usb",
  "embassy-usb-dfu",
  "embassy-usb-logger",
+ "embedded-fatfs",
  "embedded-io-async",
  "log",
  "neopush-core",
+ "sdio",
  "static_cell",
  "stm32-fmc",
 ]

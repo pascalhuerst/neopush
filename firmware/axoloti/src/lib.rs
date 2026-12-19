@@ -7,11 +7,11 @@
 
 pub mod board;
 pub mod bridge;
+pub mod card;
 pub mod crumb;
 pub mod din;
 pub mod memory;
 pub mod sdram;
-pub mod storage;
 pub mod pushusb;
 pub mod update;
 

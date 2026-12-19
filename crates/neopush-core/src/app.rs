@@ -664,6 +664,22 @@ impl App {
         self.project
     }
 
+    /// The project that will be loaded at the next bar line, if any. A
+    /// platform with slow storage can fetch it ahead of the
+    /// [`Request::LoadProject`] so the switch itself takes no time.
+    pub fn pending_load(&self) -> Option<u8> {
+        self.pending_load
+    }
+
+    /// For platforms that write in the background: a save that
+    /// [`App::save_project`] reported as done did not reach the storage
+    /// after all. Shows `text` and marks the project as unsaved again.
+    pub fn storage_failed(&mut self, text: &'static str) {
+        self.message = Some(text);
+        self.modified = true;
+        self.dirty = true;
+    }
+
     /// A project load waits for the bar line while playing.
     fn load_due(&self) -> bool {
         self.pending_load.is_some() && (!self.seq.is_playing() || self.seq.ticks().is_multiple_of(self.seq.quantize.ticks()))
@@ -2108,6 +2124,30 @@ mod tests {
         assert!(!title(&app, &mut d).contains("GENERATOR"));
         let mut push = Push::new(Capture::default());
         app.render(&mut push).unwrap();
+    }
+
+    #[test]
+    fn background_storage_hooks() {
+        use crate::seq::project::tests::MemStorage;
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        let mut storage = MemStorage::default();
+        // A load that waits for the bar line can be seen ahead of its request.
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 100_000);
+        button(&mut app, &mut out, Button::Browse);
+        tap(&mut app, &mut out, 2, 7, 100);
+        assert_eq!(app.pending_load(), Some(2));
+        assert_eq!(app.take_request(), None, "not due before the bar line");
+        run(&mut app, &mut out, 100_500, 2_100_000);
+        assert_eq!(app.take_request(), Some(Request::LoadProject(2)));
+        assert_eq!(app.pending_load(), None);
+        // A save reported as done that later fails makes the project unsaved again.
+        app.save_project(4, &mut storage);
+        assert!(!app.is_modified());
+        app.storage_failed("SAVE FAILED");
+        assert!(app.is_modified());
+        assert_eq!(app.message, Some("SAVE FAILED"));
     }
 
     #[test]

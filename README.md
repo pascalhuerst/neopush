@@ -85,7 +85,7 @@ traits. That keeps the core testable with simulated time and lets the same
 code run on a microcontroller: the first standalone target is the Axoloti
 Core (STM32F427), in pure Rust on bare metal with Embassy. The sequencer
 runs there with the Push on the USB host port and the synths on DIN MIDI;
-saving projects on the board (SD card) is the next step.
+projects are stored on its SD card.
 
 ```sh
 cargo test
@@ -105,7 +105,7 @@ cargo clippy --all-targets
 - Finish verifying everything on the real controller
 - Richer melody generation: phrasing, motifs, velocity and rhythm shaping
 - More external control, undo
-- Standalone hardware: the sequencer runs on the Axoloti Core; next are projects on its SD card, then CV/gate outputs
+- Standalone hardware: the sequencer runs on the Axoloti Core with projects on its SD card; next are CV/gate outputs
 
 ## Acknowledgements
 
