@@ -59,9 +59,10 @@ const DISPLAY_PERIOD_MS: u32 = 40;
 async fn device_port_task(
     driver: update::UsbDriver,
     flash: Peri<'static, peripherals::FLASH>,
-    watchdog: Peri<'static, peripherals::IWDG>,
+    watchdog: update::Watchdog,
+    boot: update::Boot,
 ) -> ! {
-    update::run(driver, flash, watchdog).await
+    update::run(driver, flash, watchdog, boot).await
 }
 
 #[embassy_executor::task]
@@ -153,12 +154,14 @@ async fn ui_task() -> ! {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(board::config());
+    let (boot, watchdog) = update::start("push-test", p.IWDG);
+    neopush_axoloti::crumb::stage(neopush_axoloti::crumb::Stage::Running);
 
     static EP_OUT: StaticCell<[u8; 256]> = StaticCell::new();
     let mut usb_config = usb::Config::default();
     usb_config.vbus_detection = false;
     let log_driver = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, EP_OUT.init([0; 256]), usb_config);
-    spawner.spawn(device_port_task(log_driver, p.FLASH, p.IWDG).unwrap());
+    spawner.spawn(device_port_task(log_driver, p.FLASH, watchdog, boot).unwrap());
 
     static TX_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 64]> = StaticCell::new();

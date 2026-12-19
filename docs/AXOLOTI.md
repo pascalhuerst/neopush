@@ -14,7 +14,7 @@ GPL, used as a pin and register reference only; no code is copied).
 
 | Function | Details | Status |
 |---|---|---|
-| MCU | STM32F427ZG, Cortex-M4F, 1 MB flash, 192 kB RAM + 64 kB CCM | from linker script |
+| MCU | STM32F427IG (176 pins: port H is in use), Cortex-M4F, 1 MB flash, 192 kB RAM + 64 kB CCM | from linker script and pin table |
 | Clock | 8 MHz crystal; PLL M=8 N=336 P=2 Q=7: 168 MHz core, 48 MHz USB | built |
 | LEDs | LED1 green PG6, LED2 red PC6 | built |
 | Button S2 | PA10, pull-down (shares the pin with OTG_FS ID) | built |
@@ -34,7 +34,12 @@ pattern memory needs) and DIN MIDI in and out on board.
 SDRAM pins for later (all alternate function 12): address PF0..PF5,
 PF12..PF15, PG0, PG1; bank address PG4, PG5; data PD14, PD15, PD0, PD1,
 PE7..PE15, PD8..PD10; byte lanes PE0, PE1; clock PG8; SDNRAS PF11, SDNCAS
-PG15, SDNWE PC0, SDNE0 PC2, SDCKE0 PC3.
+PG15, SDNWE PH5, SDNE0 PH3, SDCKE0 PH2.
+
+Not PC0 / PC2 / PC3: the original `board.h` sets those to the memory
+function too, but `adc_init` then turns PC0..PC5 into the analog inputs of
+the pin header. The first attempt used them and the memory never answered
+(every read returned whatever was last on the data bus).
 
 ## Strategy
 
@@ -89,22 +94,47 @@ the board runs from a DC supply.
 |---|---|---|---|
 | 1 | Clock, LEDs, button, log console, DIN MIDI | `board-test` | verified |
 | 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
-| 3 | SDRAM up, memory test, the sequencer state placed in it | | open |
-| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | | open |
+| 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | verified |
+| 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | runs on the board; clock, hot-plug and drop counter not yet checked one by one |
 | 5 | Projects and settings on the SD card (`Storage` trait) | | open |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
-| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install and boot verified; update and rollback to be confirmed |
+| side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
-Stage 3 note: `App` is about 260 kB and does not fit in internal RAM, but
-`App::new()` is a `const fn`, so it can be a `static` that the linker places
-in an SDRAM section. The firmware must bring up the FMC before touching it.
-Timing critical state stays as it is; SDRAM at 84 MHz is fast enough for a
-sequencer (the original firmware ran audio delay lines from it).
+Stage 3: the sequencer state (`App`, about 260 kB) lives at the start of the
+SDRAM. It is created at run time, not stored in the firmware image, and
+creating it needs about 530 kB of stack, so that one call runs on a stack in
+the SDRAM as well (`memory.rs`). Every boot tests all 8 MB first; a failure
+is reported on the console and the red LED, and the firmware stays up for
+updates.
 
-Stage 4 note: with the laptop out of the picture the synth side is DIN MIDI.
-Whether the micro USB port should also appear as a USB MIDI device (so a
-computer sees "neopush" like on Linux) is an open product question.
+Stage 4: `neopush` is the Linux main loop transplanted: every 500 µs it
+feeds Push and DIN input into the core, calls `poll(now_us)` and renders.
+The synth side is DIN MIDI (notes and clock out; clock, transport and remote
+control in). Differences from Linux, all in the platform:
+
+- Nothing blocks. If the DIN queue is full a message is dropped and counted
+  (console, red LED) instead of stalling the sequencer.
+- The Push may come and go. The sequencer keeps running without it and
+  redraws from scratch when it is attached.
+- No storage yet: saving a project fails, nothing can be loaded.
+
+Whether the micro USB port should also be a USB MIDI device ("neopush", as
+on Linux) is postponed; that port is the console and update channel for now.
+
+## Using it
+
+1. Push 1 into the big USB host socket, the synth or drum machine on DIN
+   MIDI out (and a clock source on DIN MIDI in, if neopush is to be a slave).
+2. Micro USB to the laptop: power, console and updates.
+3. `cd firmware/axoloti && ./flash.sh neopush` loads the sequencer;
+   `cat /dev/ttyACM0` shows the boot report, `neopush: SDRAM ok ...`,
+   `neopush: running` and a statistics line every 10 s.
+
+The Push then behaves as described in `docs/DESIGN.md`, with two limits for
+now: projects cannot be saved or loaded, and the setup screen's settings
+(control channel, switch timing, pad colours) are lost at power-off and
+report "SETTINGS NOT SAVED". Both go away with stage 5.
 
 ## Building, installing, updating
 
@@ -154,6 +184,30 @@ and `embassy-usb-dfu`; images are not signed.
 "Good" deliberately means "can still take the next update". A firmware that
 is confirmed and then turns out to be musically wrong can simply be replaced.
 
+What the console says at every start (`update.rs`, `crumb.rs`):
+
+```
+== neopush (built 0050d0f 15:27 UTC) ==
+boot: reset by software; this firmware is NEW and on probation (rolled back if it resets before confirming)
+previous run: ended by an update
+update: new firmware confirmed as good
+```
+
+- The second line is one of: confirmed good / new and on probation / the
+  last update failed and was rolled back.
+- `previous run` reports how the run before this reset ended, even if that
+  was a different firmware that has been rolled back since: the stage it was
+  in, panic or hard fault, and the address of the failing instruction. This
+  is the replacement for a debugger. It survives resets, not power-off.
+- A firmware that crashed while setting up its memory starts in **safe mode**
+  the next time (console and updates only) instead of crashing in a loop.
+- The watchdog starts first thing in `main`, so a crash before any task has
+  run still ends in a reset, and for an unconfirmed firmware in a rollback.
+
+There are no "slots A and B" to report: the bootloader swaps, so the running
+firmware is always in the same place. The three states above are the
+equivalent information.
+
 What the LEDs say:
 
 | LEDs | Meaning |
@@ -202,14 +256,31 @@ Stage 2, `./flash.sh push-test` (Push in the big USB socket, console open):
 - [ ] Unplug and replug the Push: it comes back by itself.
 - [ ] No stuck or lost LED updates when mashing many pads (USB throughput).
 
+Stages 3 and 4, `./flash.sh neopush` (Push on the host port, a synth on DIN
+MIDI out, console open):
+
+- [x] Console prints `neopush: SDRAM ok, sequencer state is N bytes` and
+      `neopush: running`.
+- [ ] The Push shows the same screen as with the Linux app; green LED on.
+- [ ] Entering steps and pressing Play plays the synth on DIN MIDI out.
+- [ ] Tempo feels right and steady (compare against the Linux app or a
+      metronome: the board's clock, not the laptop's, now sets it).
+- [ ] MIDI clock out drives a slaved device; as a slave, neopush follows
+      clock and start/stop on DIN MIDI in.
+- [ ] Unplug the Push while playing: the synth keeps playing. Replug: the
+      display and pads come back complete.
+- [ ] The line printed every 10 s shows `din dropped 0`.
+
 Updates (after one `./flash.sh push-test` in ROM mode):
 
 - [x] Install in ROM mode works; firmware starts through the bootloader;
       console prints `update: running confirmed firmware` (or `new firmware
       confirmed as good` right after a swap).
-- [ ] `./flash.sh board-test` without touching the board: download, both LEDs
-      on for a while, then the green LED blinks once per second.
+- [x] Update without touching the board: download, swap, new firmware starts
+      and prints `update: new firmware confirmed as good` (seen with `neopush`).
 - [ ] `./flash.sh push-test` the same way brings the spike back.
+- [x] Rollback happened for real: a `neopush` build that crashed at start
+      was replaced by the previous firmware after a power cycle.
 - [ ] Fallback: update, then pull the USB cable while both LEDs are on or
       within 5 s after they go off; after replugging, the *previous* firmware
       runs (possibly after another swap).

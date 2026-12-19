@@ -2,15 +2,18 @@
 //! endpoints and two byte pipes, converting to and from USB MIDI packets
 //! with the codec in `neopush-core`.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_futures::select::{select, Either};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use embassy_usb::class::midi::host::{MidiError, MidiHost, MidiSender};
-use embassy_usb::driver::host::UsbHostAllocator;
+use embassy_usb::driver::host::{DeviceEvent, UsbHostAllocator, UsbHostController};
+use embassy_usb::host::{BusController, BusHandle, BusRoute};
 use neopush_core::usbmidi::{self, Encoder, PACKET_LEN};
 
-use crate::bridge::MidiPipe;
+use crate::bridge::{drain, MidiPipe};
 
 /// USB identity of the Push 1 (for the log only; any MIDI device is accepted).
 pub const PUSH1_VID_PID: (u16, u16) = (0x09E8, 0x0015);
@@ -77,6 +80,105 @@ impl Stats {
 impl Default for Stats {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Everything shared between the USB host side and whoever talks to the
+/// Push: the two byte queues, the traffic counters and the attach state.
+/// Meant to be a `static`.
+pub struct Link<const T: usize, const R: usize> {
+    /// MIDI for the Push. Sized by the user: a full redraw is about 1.5 kB.
+    pub to_push: MidiPipe<T>,
+    /// MIDI from the Push (User port only).
+    pub from_push: MidiPipe<R>,
+    pub stats: Stats,
+    /// Raised each time a Push has been enumerated and is ready. Its LEDs and
+    /// display are in an unknown state then: start from a fresh `Push` driver.
+    pub attached: Signal<CriticalSectionRawMutex, ()>,
+    online: AtomicBool,
+}
+
+impl<const T: usize, const R: usize> Link<T, R> {
+    pub const fn new() -> Self {
+        Self {
+            to_push: MidiPipe::new(),
+            from_push: MidiPipe::new(),
+            stats: Stats::new(),
+            attached: Signal::new(),
+            online: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a Push is currently connected and usable.
+    pub fn is_online(&self) -> bool {
+        self.online.load(Ordering::Relaxed)
+    }
+}
+
+impl<const T: usize, const R: usize> Default for Link<T, R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Runs the USB host port forever: waits for a device, enumerates it, and if
+/// it is a MIDI device pumps data through `link` until it goes away.
+pub async fn serve<'d, C, const T: usize, const R: usize>(
+    mut ctrl: BusController<'d, C>,
+    bus: BusHandle<'d, C::Allocator>,
+    link: &Link<T, R>,
+) -> !
+where
+    C: UsbHostController<'d>,
+{
+    loop {
+        link.online.store(false, Ordering::Relaxed);
+        log::info!("usb host: waiting for a device");
+        let speed = ctrl.wait_for_connection().await;
+
+        let mut config_buf = [0u8; 512];
+        let (info, len) = match bus.enumerate(BusRoute::Direct(speed), &mut config_buf).await {
+            Ok(r) => r,
+            Err(e) => {
+                log::error!("usb host: enumeration failed: {:?}", e);
+                continue;
+            }
+        };
+        let id = (info.device_desc.vendor_id, info.device_desc.product_id);
+        log::info!(
+            "usb host: {:04x}:{:04x} at address {}{}",
+            id.0,
+            id.1,
+            info.device_address,
+            if id == PUSH1_VID_PID { " (Push 1)" } else { " (not a Push 1)" }
+        );
+        let midi = match MidiHost::new(&bus, &config_buf[..len], &info) {
+            Ok(m) => m,
+            Err(e) => {
+                log::error!("usb host: not usable as a MIDI device: {}", e);
+                continue;
+            }
+        };
+
+        drain(&link.to_push);
+        drain(&link.from_push);
+        link.online.store(true, Ordering::Relaxed);
+        link.attached.signal(());
+
+        let pump = run(midi, USER_CABLE, &link.to_push, &link.from_push, &link.stats);
+        let gone = async {
+            loop {
+                match ctrl.wait_for_device_event().await {
+                    DeviceEvent::Disconnected => break "disconnected",
+                    DeviceEvent::Overcurrent => break "over-current",
+                    _ => {}
+                }
+            }
+        };
+        match select(pump, gone).await {
+            Either::First(e) => log::error!("usb host: MIDI pump stopped: {:?}", e),
+            Either::Second(why) => log::warn!("usb host: device gone: {}", why),
+        }
     }
 }
 

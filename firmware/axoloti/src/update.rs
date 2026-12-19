@@ -31,6 +31,8 @@ use embassy_usb::Builder;
 use embassy_usb_dfu::consts::DfuAttributes;
 use embassy_usb_dfu::{new_state, usb_dfu, Reset};
 
+use crate::crumb;
+
 /// The device side USB driver.
 pub type UsbDriver = Driver<'static, USB_OTG_FS>;
 
@@ -59,15 +61,62 @@ struct SystemReset;
 
 impl Reset for SystemReset {
     fn reset(&self) {
+        crumb::stage(crumb::Stage::Resetting);
         cortex_m::peripheral::SCB::sys_reset()
     }
 }
 
-/// Runs the device port forever. Spawn it first: it starts the watchdog and
-/// keeps messages logged before the laptop opens the console.
-pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, watchdog: Peri<'static, IWDG>) -> ! {
+/// The running watchdog.
+pub type Watchdog = IndependentWatchdog<'static, IWDG>;
+
+/// What a firmware knows about its own start, for the boot report.
+pub struct Boot {
+    /// Name of the firmware binary.
+    pub name: &'static str,
+    /// What the previous run left behind, see [`crate::crumb`].
+    pub previous: Option<crumb::Record>,
+    /// Why the chip was reset, see [`reset_cause`].
+    pub reset: &'static str,
+}
+
+/// Starts everything that must be in place before any code that can go
+/// wrong: takes the previous run's crash record, reads the reset cause and
+/// starts the watchdog. Call first thing in `main`, then hand the watchdog
+/// to [`run`]. From here on a hang or crash ends in a reset within
+/// [`WATCHDOG`], even if no task ever gets to run.
+pub fn start(name: &'static str, watchdog: Peri<'static, IWDG>) -> (Boot, Watchdog) {
+    let previous = crumb::take(name);
+    let reset = reset_cause();
     let mut watchdog = IndependentWatchdog::new(watchdog, WATCHDOG.as_micros() as u32);
     watchdog.unleash();
+    (Boot { name, previous, reset }, watchdog)
+}
+
+/// Reads and clears the chip's reset flags.
+fn reset_cause() -> &'static str {
+    let rcc = embassy_stm32::pac::RCC;
+    let csr = rcc.csr().read();
+    rcc.csr().modify(|w| w.set_rmvf(true));
+    if csr.lpwrrstf() {
+        "low power"
+    } else if csr.wwdgrstf() || csr.iwdgrstf() {
+        "watchdog"
+    } else if csr.sftrstf() {
+        "software"
+    } else if csr.porrstf() {
+        "power on"
+    } else if csr.borrstf() {
+        "brown-out"
+    } else if csr.pinrstf() {
+        "reset pin"
+    } else {
+        "unknown"
+    }
+}
+
+/// Runs the device port forever. Spawn it right after [`start`]: it feeds
+/// the watchdog and keeps messages logged before the laptop opens the console.
+pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, mut watchdog: Watchdog, boot: Boot) -> ! {
 
     // Partitions as in the bootloader: state is all of flash region 2 (one
     // 64 K sector), the DFU partition follows ACTIVE in region 3.
@@ -109,6 +158,35 @@ pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, watchdog: Peri<
 
     let logger = embassy_usb_logger::with_class!(4096, log::LevelFilter::Info, console);
 
+    // The boot report. "Slot A / B" does not exist here: the bootloader swaps
+    // images so the running one is always in the same place. What matters is
+    // which of three situations this firmware is in.
+    let state = boot_state.get_state();
+    log::info!("== {} (built {}) ==", boot.name, env!("NEOPUSH_BUILD"));
+    log::info!(
+        "boot: reset by {}; {}",
+        boot.reset,
+        match state {
+            Ok(State::Boot) => "this firmware is confirmed good",
+            Ok(State::Swap) => "this firmware is NEW and on probation (rolled back if it resets before confirming)",
+            Ok(State::Revert) => "the last update FAILED and was rolled back: this is the previous firmware",
+            Ok(State::DfuDetach) => "boot state: dfu detach (unexpected)",
+            Err(_) => "boot state unreadable",
+        }
+    );
+    match boot.previous {
+        Some(r) if r.stage == crumb::Stage::Resetting as u32 => log::info!("previous run: ended by an update"),
+        Some(r) => {
+            let whose = if r.same_build { "this firmware" } else { "another firmware" };
+            log::warn!("previous run ({}): ended while {} with {}", whose, r.stage_name(), r.end_name());
+            if r.pc != 0 {
+                // Look it up with: llvm-objdump -d target/thumbv7em-none-eabihf/release/<binary>
+                log::warn!("previous run: fault at pc {:#010x}", r.pc);
+            }
+        }
+        None => log::info!("previous run: none recorded (power was off)"),
+    }
+
     let housekeeping = async {
         let mut confirmed = false;
         let mut ticker = Ticker::every(Duration::from_secs(1));
@@ -118,8 +196,9 @@ pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, watchdog: Peri<
             if !confirmed && Instant::now().as_micros() >= CONFIRM_AFTER.as_micros() {
                 confirmed = true;
                 match boot_state.get_state() {
-                    Ok(State::Boot) => log::info!("update: running confirmed firmware"),
-                    Ok(_) => match boot_state.mark_booted() {
+                    Ok(State::Boot) => {}
+                    Ok(was) => match boot_state.mark_booted() {
+                        Ok(()) if was == State::Revert => log::info!("update: rollback acknowledged, previous firmware stays"),
                         Ok(()) => log::info!("update: new firmware confirmed as good"),
                         Err(e) => log::error!("update: could not confirm firmware: {:?}", e),
                     },

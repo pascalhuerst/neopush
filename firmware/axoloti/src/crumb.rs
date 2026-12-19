@@ -1,0 +1,133 @@
+//! A note to the next boot. There is no debug probe, and a firmware that
+//! crashes takes its console down with it, so the last thing it does is
+//! leave a record in RAM that start-up code does not clear. A reset (crash,
+//! watchdog, even a bootloader swap in between) keeps it; power-off does not.
+//!
+//! The next firmware to start, whichever it is, prints the record. After a
+//! failed update that is the rolled back, previous firmware.
+
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+
+const MAGIC: u32 = 0x6E70_C0DE;
+
+/// Identifies a firmware: a hash of its name and the build string.
+fn build_id(name: &str) -> u32 {
+    let mut hash = 0x811C_9DC5u32; // FNV-1a
+    for &byte in name.as_bytes().iter().chain(env!("NEOPUSH_BUILD").as_bytes()) {
+        hash = (hash ^ byte as u32).wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// Where the firmware is in its life. Kept up to date with [`stage`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Stage {
+    Starting = 1,
+    SdramInit = 2,
+    SdramTest = 3,
+    CreatingApp = 4,
+    Running = 5,
+    /// A clean, intended reset (after receiving an update).
+    Resetting = 6,
+}
+
+/// How a run ended, as far as it could tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum End {
+    /// Nothing recorded: reset from outside, watchdog after a hang, power.
+    Unknown = 0,
+    Panic = 1,
+    /// A CPU fault; `Record::pc` is the address of the failing instruction.
+    HardFault = 2,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Raw {
+    magic: u32,
+    stage: u32,
+    end: u32,
+    pc: u32,
+    build: u32,
+}
+
+/// What the previous run left behind.
+#[derive(Debug, Clone, Copy)]
+pub struct Record {
+    pub stage: u32,
+    pub end: u32,
+    pub pc: u32,
+    /// Whether the record was left by this very firmware build (and not by
+    /// one that has since been replaced or rolled back).
+    pub same_build: bool,
+}
+
+impl Record {
+    pub fn stage_name(&self) -> &'static str {
+        match self.stage {
+            1 => "starting",
+            2 => "SDRAM init",
+            3 => "SDRAM test",
+            4 => "creating the sequencer state",
+            5 => "running",
+            6 => "intended reset",
+            _ => "?",
+        }
+    }
+
+    pub fn end_name(&self) -> &'static str {
+        match self.end {
+            1 => "panic",
+            2 => "hard fault",
+            _ => "no record (hang, watchdog or external reset)",
+        }
+    }
+
+    /// True if this same firmware died while bringing up the external
+    /// memory: doing it again would most likely just crash again.
+    pub fn died_in_memory_setup(&self) -> bool {
+        self.same_build && (2..=4).contains(&self.stage)
+    }
+}
+
+/// The record's address: inside the first 256 bytes of RAM, which the linker
+/// scripts of the firmware and the bootloader both leave out (`memory.x`).
+/// A fixed address, because the firmware that reads the record is not always
+/// the one that wrote it. Not at the very start: bootloaders installed
+/// before this reservation existed keep a few bytes of their own there.
+const ADDRESS: usize = 0x2000_0080;
+
+fn slot() -> *mut Raw {
+    // All access goes through volatile reads and writes of plain integers,
+    // for which any bit pattern is valid.
+    ADDRESS as *mut Raw
+}
+
+/// Reads the previous run's record and starts a new one for the firmware
+/// called `name`. Call once, first thing in `main`.
+pub fn take(name: &str) -> Option<Record> {
+    let build = build_id(name);
+    // SAFETY: see `slot`; single core, and this runs before anything else.
+    unsafe {
+        let old = read_volatile(slot());
+        write_volatile(slot(), Raw { magic: MAGIC, stage: Stage::Starting as u32, end: 0, pc: 0, build });
+        (old.magic == MAGIC).then_some(Record { stage: old.stage, end: old.end, pc: old.pc, same_build: old.build == build })
+    }
+}
+
+/// Records how far the firmware got.
+pub fn stage(stage: Stage) {
+    // SAFETY: see `slot`.
+    unsafe { write_volatile(addr_of_mut!((*slot()).stage), stage as u32) }
+}
+
+/// Records why the run is ending. Callable from fault and panic handlers.
+pub fn end(end: End, pc: u32) {
+    // SAFETY: see `slot`.
+    unsafe {
+        write_volatile(addr_of_mut!((*slot()).end), end as u32);
+        write_volatile(addr_of_mut!((*slot()).pc), pc);
+    }
+}

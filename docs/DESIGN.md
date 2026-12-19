@@ -145,6 +145,12 @@ into external RAM (the Axoloti board has SDRAM). To be decided with the board.
   patterns. Moving between projects must be "live set aware" — see the Drop
   companion section.
 - Melody generation should grow beyond a first T-1 style version later.
+- **Menus with more than eight items page sideways with Left / Right**
+  (the same keys that page through steps in the note view). The arrow LEDs
+  light only when there is a page in that direction and the title bar shows
+  the page, e.g. `SETUP 1/2`. Same rule for every full-display menu. Not
+  built yet: no menu has a ninth item so far; it comes with the first one
+  that does.
 
 ### The display cannot do bold / inverse
 
@@ -220,6 +226,7 @@ Session view
 |---|---|
 | Pads | Column = track, row = pattern 1–8 (1 at the top). Tap = switch that track to that pattern. Green = active, white = waiting for the bar line, track colour = has notes, grey = empty |
 | Scene column | Scene 1–8: switch every track to that pattern number. Green = all tracks on it, yellow = waiting |
+| Mute row | Still mutes. While playing its brightness is a progress bar of the current bar (one button per eighth note, filling left to right); green / red still tells unmuted / muted. Switches happen when it wraps |
 | Duplicate + pad | Copy the track's active pattern into that slot |
 | Delete + pad | Clear that pattern |
 
@@ -253,9 +260,12 @@ Setup screen (Device button)
 | Encoder 1 | Control channel 1–16 for Program Change, Bank Select and control CCs |
 | Encoder 2 | Switch: when pattern, scene and project changes apply — Bar, Beat or Instant |
 | Encoder 3 | Clock source: Internal (master) or External (slave). Not stored |
+| Encoder 4 | Notes: colour of notes on the step pads, any of the 14 hues (default yellow). Louder notes are brighter, in three levels |
+| Encoder 5 | Grid: brightness of empty steps. Dark = empty steps off, beat markers faint (default); Even = all faint, no beat markers; Bright = faint, beat markers half bright |
+| Top pad row | Preview of eight steps: beat marker, loud / medium / soft note, beat marker, empty, playhead on a note, empty |
 | Lower display buttons | Track type drum ↔ melodic. Only for a track whose patterns are all empty |
 
-Control channel and switch timing are device settings: saved when the setup
+Control channel, switch timing and the pad colours are device settings: saved when the setup
 screen is left (`settings.nps` next to the projects) and restored at start.
 Track types belong to the project.
 
@@ -273,7 +283,7 @@ Drum tracks
 
 | Control | Function |
 |---|---|
-| Top 4 pad rows | 32 steps of the selected sound. Blue = note (brighter = louder), green/white = playhead, grey = beat marker, off = beyond loop |
+| Top 4 pad rows | 32 steps of the selected sound. Note colour (setup screen, default yellow; brighter = louder), green/white = playhead, faint grey = beat marker, off = empty or beyond loop |
 | Bottom-left 4×4 | 16 sounds: tap selects and auditions. Sky = selected, amber = has steps, red = muted, green = sounding |
 | Bottom-right, top row | 4 pages of 32 steps; tap = view, Shift+tap = set loop length to that page |
 | Encoder 4 | MIDI note of the selected sound |
