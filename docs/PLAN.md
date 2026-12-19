@@ -158,6 +158,10 @@ To verify on hardware (new in this round)
 - [ ] Is the result musically useful? What is missing first?
 
 Next steps
+
+Printable test sheet for the open hardware checks below: `docs/testsheet/testsheet.pdf`
+(source `testsheet.tex`, rebuild with `pdflatex testsheet.tex`). Keep it in step with this list.
+
 - [ ] Richer generation, in five steps (owner wants all of them):
   - [x] Shaping: velocity, accent, velocity variation, note length, length variation (second generator page, In / Out)
   - [x] Phrasing: rests, repeats, ratchets (same page, encoders 6–8)
