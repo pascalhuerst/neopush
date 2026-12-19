@@ -1,6 +1,12 @@
 //! Output side driver: keeps a shadow of all LEDs and the display and only
 //! sends what actually changed. The Push is known to choke when flooded, so
 //! redundant traffic must be avoided.
+//!
+//! The shadow is what we *sent*, not what the Push shows: a message can get
+//! lost on the way or be ignored by a Push that is busy or still starting.
+//! Nothing reports that, and an LED or display line that never changes
+//! again would stay wrong for good. [`Push::refresh`] therefore repeats the
+//! whole state slowly in the background, a few items at a time.
 
 use super::color::{BiLed, MonoLed, Rgb};
 use super::command;
@@ -16,11 +22,16 @@ pub struct Push<T: MidiOut> {
     cc_leds: [u8; 128],
     /// The display content; call [`Push::flush_display`] after changing it.
     pub display: Display,
+    /// Where [`Push::refresh`] continues.
+    refresh_at: u8,
 }
+
+/// Things `refresh` cycles through: pads, CC LEDs, display lines.
+const REFRESH_SLOTS: usize = 64 + 128 + LINES;
 
 impl<T: MidiOut> Push<T> {
     pub fn new(out: T) -> Self {
-        Self { out, pads: [UNKNOWN; 64], cc_leds: [UNKNOWN; 128], display: Display::new() }
+        Self { out, pads: [UNKNOWN; 64], cc_leds: [UNKNOWN; 128], display: Display::new(), refresh_at: 0 }
     }
 
     /// Direct access to the transport for messages the driver does not model.
@@ -76,6 +87,41 @@ impl<T: MidiOut> Push<T> {
         Ok(())
     }
 
+    /// Sends up to `items` things again that were sent before (LED values,
+    /// display lines), continuing where the last call stopped. Called at a
+    /// steady slow rate this repairs anything the Push missed, within one
+    /// cycle of everything (about 130 items when all LEDs are in use).
+    /// A transport that is full simply ends the call; nothing is lost.
+    pub fn refresh(&mut self, items: usize) {
+        let mut sent = 0;
+        for _ in 0..REFRESH_SLOTS {
+            if sent == items {
+                break;
+            }
+            let slot = self.refresh_at as usize;
+            let result = if slot < 64 {
+                match self.pads[slot] {
+                    UNKNOWN => None,
+                    value => Some(self.out.send(&command::pad_led(Pad::from_index(slot as u8), value))),
+                }
+            } else if slot < 64 + 128 {
+                match self.cc_leds[slot - 64] {
+                    UNKNOWN => None,
+                    value => Some(self.out.send(&command::button_led((slot - 64) as u8, value))),
+                }
+            } else {
+                let line = slot - (64 + 128);
+                self.display.sent_line(line).map(|text| self.out.send(&command::write_line(line as u8, text)))
+            };
+            match result {
+                Some(Err(_)) => return, // try this one again next time
+                Some(Ok(())) => sent += 1,
+                None => {}
+            }
+            self.refresh_at = ((slot + 1) % REFRESH_SLOTS) as u8;
+        }
+    }
+
     /// Turns every LED off and blanks the display, regardless of the shadow state.
     pub fn clear_all(&mut self) -> Result<(), T::Error> {
         self.pads = [UNKNOWN; 64];
@@ -115,6 +161,32 @@ mod tests {
         push.set_button(Button::Play, MonoLed::ON).unwrap();
         push.set_button(Button::Play, MonoLed::Off).unwrap();
         assert_eq!(push.out().0, vec![vec![0x90, 37, 5], vec![0xB0, 85, 4], vec![0xB0, 85, 0]]);
+    }
+
+    #[test]
+    fn refresh_repeats_what_was_sent() {
+        let mut push = Push::new(Capture::default());
+        push.refresh(100);
+        assert!(push.out().0.is_empty(), "nothing was sent yet, nothing to repeat");
+        push.set_pad(Pad::new(1, 0), Rgb::RED).unwrap();
+        push.set_button(Button::Play, MonoLed::ON).unwrap();
+        push.display.write(3, 0, "hello");
+        push.flush_display().unwrap();
+        let first = push.out().0.clone();
+        assert_eq!(first.len(), 2 + 4);
+        // Two items per call: after three calls everything went out again.
+        push.refresh(2);
+        assert_eq!(push.out().0.len(), first.len() + 2);
+        push.refresh(2);
+        push.refresh(2);
+        let mut again = push.out().0[first.len()..].to_vec();
+        let mut expected = first.clone();
+        again.sort();
+        expected.sort();
+        assert_eq!(again, expected);
+        // And it goes round.
+        push.refresh(1);
+        assert_eq!(push.out().0.last(), Some(&vec![0x90, 37, 5]));
     }
 
     #[test]

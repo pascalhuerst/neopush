@@ -60,6 +60,7 @@ fn main() -> Result {
     app.load_settings(&mut storage);
     let mut buf = [0u8; 256];
     let start = Instant::now();
+    let mut turns = 0u32;
 
     while running.load(Ordering::SeqCst) {
         let now_us = start.elapsed().as_micros() as u64;
@@ -94,6 +95,12 @@ fn main() -> Result {
         }
         if app.take_dirty() {
             app.render(&mut push)?;
+        }
+        // Repeat the whole state slowly in the background (a full round
+        // about once per second): repairs anything the Push missed.
+        turns = turns.wrapping_add(1);
+        if turns.is_multiple_of(100) {
+            push.refresh(8);
         }
         std::thread::sleep(Duration::from_micros(500));
     }

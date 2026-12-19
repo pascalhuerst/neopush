@@ -97,7 +97,7 @@ the board runs from a DC supply.
 | 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | verified |
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | runs on the board; clock, hot-plug and drop counter not yet checked one by one |
 | 5 | Projects and settings on the SD card (`Storage` trait) | `neopush` | storing and loading verified |
-| 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
+| 6 | Use without a laptop: status on the Push display; hot-plug robustness, timing measurements | `neopush` | display status built; power from the DC jack untested |
 | side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
 
@@ -157,6 +157,21 @@ heap.
 
 The firmware image grew from 165 kB to 289 kB with this (the partition is
 384 kB). If space gets tight this is the first place to look.
+
+Stage 6: without a laptop there is no console, so what matters about a
+start is also put on the Push display:
+
+- Setup screen (Device): the title shows the board and firmware build,
+  e.g. `SETUP   Axoloti 2918464 12:03 UTC`.
+- Project screen (Browse): `NO SD CARD - ...` instead of the usage hint for
+  as long as there is no usable card.
+- One-off notices on the status line, until the next press: "UPDATE FAILED
+  - the previous firmware was restored", "Restarted after a crash", "SD
+  card removed".
+- If the sequencer cannot start at all (memory failure, or the safe mode
+  after a crash during memory set-up) the display says `NEOPUSH CANNOT
+  START` with the reason, instead of staying dark.
+- Red LED: also on when the host port's power switch reports an overload.
 
 Whether the micro USB port should also be a USB MIDI device ("neopush", as
 on Linux) is postponed; that port is the console and update channel for now.
@@ -329,9 +344,23 @@ Stage 5, `./flash.sh neopush` with a FAT formatted SD card in the slot:
 
 Power-up (board and Push powered together):
 
-- [ ] After a power cycle every button that should be lit is lit without
-      touching it (Shift, Session, ... dim). They were dark until pressed;
-      the Push state is now sent again 1.5 s and 4 s after it attaches.
+- [ ] After a power cycle every button that should be lit is lit within a
+      second or two without touching it (Shift, Session, ... dim). They
+      were dark until pressed; the whole state is now repeated in the
+      background, see `Push::refresh`.
+
+Without the laptop (board on the DC jack, micro USB unplugged):
+
+- [ ] The board starts and the Push comes up on its own; the sequencer
+      plays on DIN MIDI out.
+- [ ] The Push gets enough power from the host port (it does not reset or
+      flicker with all pads lit; red LED stays off). If not: use the Push's
+      own power supply.
+- [ ] Device: the title shows `Axoloti <build>`.
+- [ ] Browse without a card: `NO SD CARD ...`; with the card back in, the
+      usage hint returns and the pads show the projects.
+- [ ] `./flash.sh push-test` still behaves as before (it now shares the
+      sequencer's USB host code), then `./flash.sh neopush` again.
 
 Updates (after one `./flash.sh push-test` in ROM mode):
 

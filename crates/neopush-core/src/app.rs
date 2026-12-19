@@ -156,6 +156,9 @@ enum Screen {
     Setup,
 }
 
+/// Pages of the setup screen (Left / Right).
+const SETUP_PAGES: u8 = 2;
+
 /// Storage slot holding the device settings (not a project).
 pub const SETTINGS_SLOT: u8 = 255;
 const SETTINGS_MAGIC: &[u8; 4] = b"NPS1";
@@ -255,6 +258,8 @@ pub struct App {
     confirm_load: Option<u8>,
     /// Device settings changed and need saving.
     settings_changed: bool,
+    /// Page of the setup screen: 0 = settings, 1 = track types.
+    setup_page: u8,
     /// Colour of notes on the step pads: index into [`Rgb::HUES`].
     note_hue: u8,
     /// Brightness of the empty steps.
@@ -266,6 +271,11 @@ pub struct App {
     project_slots: u64,
     /// One-off text for the status line (errors, confirmations).
     message: Option<&'static str>,
+    /// From the platform: what it runs on, for the setup screen's title.
+    platform: &'static str,
+    /// From the platform: a standing problem with the storage, shown on
+    /// the project screen for as long as it lasts.
+    storage_problem: Option<&'static str>,
     duplicate_held: bool,
     /// Per encoder: is a finger on it, and raw ticks not yet turned into a step.
     encoder_touched: [bool; 11],
@@ -309,6 +319,9 @@ impl App {
             modified: false,
             confirm_load: None,
             settings_changed: false,
+            platform: "",
+            storage_problem: None,
+            setup_page: 0,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
             show_velocity: true,
@@ -401,6 +414,7 @@ impl App {
                 Button::Device => {
                     self.release_all_held(out)?;
                     self.view = if self.view == View::Setup { View::Note } else { View::Setup };
+                    self.setup_page = 0;
                 }
                 Button::Scene(i) if self.view == View::Session => self.seq.cue_scene(i as usize),
                 Button::Scene(_) if self.view != View::Note => {}
@@ -409,6 +423,9 @@ impl App {
                     self.seq.tracks[self.track].pat_mut().resolution = scene_resolution(i as usize);
                     self.modified = true;
                 }
+                // Menus with more than one page: the arrows turn the pages.
+                Button::Left if self.view == View::Setup => self.setup_page = 0,
+                Button::Right if self.view == View::Setup => self.setup_page = SETUP_PAGES - 1,
                 Button::Left => {
                     self.release_all_held(out)?;
                     self.page[self.track] = self.page[self.track].saturating_sub(1);
@@ -422,7 +439,8 @@ impl App {
                 Button::OctaveUp => self.scroll_octave(1, out)?,
                 Button::OctaveDown => self.scroll_octave(-1, out)?,
                 Button::Lower(_) | Button::Upper(_) if self.view == View::Project => {}
-                Button::Lower(i) if self.view == View::Setup => self.toggle_track_kind(i as usize),
+                Button::Lower(i) if self.view == View::Setup && self.setup_page == 1 => self.toggle_track_kind(i as usize),
+                Button::Lower(_) if self.view == View::Setup => {}
                 Button::Upper(_) if self.view == View::Setup => {}
                 Button::Lower(i) => self.select_track(i as usize, out)?,
                 Button::Upper(i) => {
@@ -526,6 +544,9 @@ impl App {
     }
 
     fn edit_setup(&mut self, encoder: u8, delta: i32) {
+        if self.setup_page != 0 {
+            return; // the track type page has no encoders
+        }
         match encoder {
             0 => self.control_channel = (self.control_channel as i32 + delta).clamp(0, 15) as u8,
             1 => {
@@ -677,6 +698,28 @@ impl App {
     /// [`Request::LoadProject`] so the switch itself takes no time.
     pub fn pending_load(&self) -> Option<u8> {
         self.pending_load
+    }
+
+    /// Shows a one-off text on the status line, like the app's own
+    /// confirmations and errors. For things only the platform knows
+    /// ("update failed", "card removed"); it stays until the next press.
+    pub fn notify(&mut self, text: &'static str) {
+        self.message = Some(text);
+        self.dirty = true;
+    }
+
+    /// Names what the app runs on (board, firmware version). Shown in the
+    /// title of the setup screen, where one looks for such things.
+    pub fn set_platform_info(&mut self, text: &'static str) {
+        self.platform = text;
+        self.dirty = true;
+    }
+
+    /// Reports a standing storage problem ("no card"), or `None` when it is
+    /// over. The project screen shows it instead of its usage hint.
+    pub fn set_storage_problem(&mut self, problem: Option<&'static str>) {
+        self.storage_problem = problem;
+        self.dirty = true;
     }
 
     /// For platforms that write in the background: a save that
@@ -1145,7 +1188,7 @@ impl App {
     /// Setup screen: the top pad row shows eight steps in the chosen colours
     /// (loud, medium and soft note, then the playhead on a note).
     fn setup_color(&self, pad: Pad) -> Rgb {
-        if pad.y != 7 {
+        if pad.y != 7 || self.setup_page != 0 {
             return Rgb::OFF;
         }
         match pad.x {
@@ -1405,8 +1448,8 @@ impl App {
                 }
                 track_cells(d, 3);
             }
-            Screen::Setup => {
-                d.set_title(0, "SETUP");
+            Screen::Setup if self.setup_page == 0 => {
+                d.set_title(0, fmt_buf!(64, "SETUP 1/{}   {}", SETUP_PAGES, self.platform).as_str());
                 cells(d, 1, &[
                     ("Ctrl Ch", fmt_buf!(8, "{}", self.control_channel + 1)),
                     ("Switch", fmt_buf!(8, "{}", self.seq.quantize.name())),
@@ -1415,13 +1458,12 @@ impl App {
                     ("Grid", fmt_buf!(8, "{}", self.grid.name())),
                     ("Velocity", fmt_buf!(8, "{}", if self.show_velocity { "Dimmed" } else { "Full" })),
                 ]);
-                if !message.is_empty() {
-                    d.set_line(2, message);
-                }
-                d.write(1, 51, "Top pads: preview");
-                if message.is_empty() {
-                    d.write(2, 51, "Buttons: type");
-                }
+                d.set_line(3, if message.is_empty() { "Top pad row = preview of the colours       Right arrow = track types" } else { message });
+            }
+            Screen::Setup => {
+                d.set_title(0, fmt_buf!(64, "SETUP 2/{}   TRACK TYPES", SETUP_PAGES).as_str());
+                d.set_line(1, if message.is_empty() { "The buttons below switch a track between Drum and Melodic." } else { message });
+                d.set_line(2, "Only for a track without notes.            Left arrow = settings");
                 for (i, tr) in self.seq.tracks.iter().enumerate() {
                     let name = match tr.kind() {
                         TrackKind::Drum => "Drum",
@@ -1437,7 +1479,8 @@ impl App {
                     None => fmt_buf!(68, "Current project: {}    {}.{} BPM {}  {}", self.project + 1, bpm / 10, bpm % 10, sync, play),
                 };
                 d.set_line(1, state.as_str());
-                d.set_line(2, if message.is_empty() { "Tap pad = load project     Shift + tap = save here" } else { message });
+                let hint = self.storage_problem.unwrap_or("Tap pad = load project     Shift + tap = save here");
+                d.set_line(2, if message.is_empty() { hint } else { message });
                 d.set_line(3, "Loading discards unsaved edits.  Press Browse to close");
             }
         }
@@ -1535,8 +1578,13 @@ impl App {
             };
             push.set_button_bi(Button::Scene(i as u8), led)?;
         }
-        push.set_button(Button::Left, dim_if(page > 0))?;
-        push.set_button(Button::Right, dim_if(page < self.max_page()))?;
+        if self.view == View::Setup {
+            push.set_button(Button::Left, dim_if(self.setup_page > 0))?;
+            push.set_button(Button::Right, dim_if(self.setup_page + 1 < SETUP_PAGES))?;
+        } else {
+            push.set_button(Button::Left, dim_if(page > 0))?;
+            push.set_button(Button::Right, dim_if(page < self.max_page()))?;
+        }
         for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
             push.set_button(button, dim_if(melodic))?;
         }
@@ -1549,7 +1597,8 @@ impl App {
             let (select, mute) = if self.view == View::Project {
                 (Rgb::OFF, BiLed::Off)
             } else if self.view == View::Setup {
-                (color, BiLed::Off)
+                // Lit only on the page where they do something.
+                (if self.setup_page == 1 { color } else { Rgb::OFF }, BiLed::Off)
             } else {
                 let mute_color = if other.muted { BiColor::Red } else { BiColor::Green };
                 let mute = match bar {
@@ -2039,6 +2088,16 @@ mod tests {
         app.render_display(&mut d);
         assert!(String::from_utf8_lossy(d.line(2)).contains("Bright   Full"));
 
+        // Track types are on the second page; on the first the buttons do nothing.
+        button(&mut app, &mut out, Button::Lower(7));
+        assert_eq!(app.seq.tracks[7].kind(), TrackKind::Melodic);
+        app.render_display(&mut d);
+        assert!(!String::from_utf8_lossy(d.line(3)).contains("Melodic"), "no track types on the settings page");
+        button(&mut app, &mut out, Button::Right);
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(0)).contains(" SETUP 2/2   TRACK TYPES "));
+        assert!(String::from_utf8_lossy(d.line(3)).contains("Melodic"));
+        assert_eq!(app.setup_color(Pad { x: 1, y: 7 }), Rgb::OFF, "no colour preview on this page");
         // Lower buttons switch the type of empty tracks only.
         button(&mut app, &mut out, Button::Lower(7));
         assert_eq!(app.seq.tracks[7].kind(), TrackKind::Drum);
@@ -2046,6 +2105,9 @@ mod tests {
         button(&mut app, &mut out, Button::Device);
         tap(&mut app, &mut out, 0, 7, 100);
         button(&mut app, &mut out, Button::Device);
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(0)).contains(" SETUP 1/2 "), "always opens on the first page");
+        button(&mut app, &mut out, Button::Right);
         button(&mut app, &mut out, Button::Lower(0));
         assert_eq!(app.seq.tracks[0].kind(), TrackKind::Drum, "track with notes keeps its type");
         assert!(app.message.is_some());
@@ -2139,6 +2201,30 @@ mod tests {
         assert!(!title(&app, &mut d).contains("GENERATOR"));
         let mut push = Push::new(Capture::default());
         app.render(&mut push).unwrap();
+    }
+
+    #[test]
+    fn platform_status_on_the_display() {
+        let mut app = App::new();
+        let mut out = Capture::default();
+        let mut d = Display::new();
+        let line = |d: &Display, n| String::from_utf8_lossy(d.line(n)).into_owned();
+        app.set_platform_info("Axoloti abc1234");
+        app.set_storage_problem(Some("NO SD CARD"));
+        app.notify("UPDATE FAILED");
+        assert!(app.take_dirty());
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("UPDATE FAILED"), "a notice shows on the normal screen");
+        button(&mut app, &mut out, Button::Browse);
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("NO SD CARD"), "the storage problem replaces the hint");
+        app.set_storage_problem(None);
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("Tap pad"));
+        button(&mut app, &mut out, Button::Browse);
+        button(&mut app, &mut out, Button::Device);
+        app.render_display(&mut d);
+        assert!(line(&d, 0).contains(" SETUP 1/2   Axoloti abc1234 "));
     }
 
     #[test]

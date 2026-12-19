@@ -127,6 +127,11 @@ impl Display {
     pub fn is_dirty(&self, line: usize) -> bool {
         self.force[line] || self.lines[line] != self.sent[line]
     }
+    /// What the device shows on this line as far as we know; `None` if
+    /// nothing was sent yet.
+    pub fn sent_line(&self, line: usize) -> Option<&[u8; LINE_LEN]> {
+        (!self.force[line]).then_some(&self.sent[line])
+    }
     /// Records that the line as it is now has been sent.
     pub fn mark_clean(&mut self, line: usize) {
         self.sent[line] = self.lines[line];
