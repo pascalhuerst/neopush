@@ -10,6 +10,7 @@ pub mod bridge;
 pub mod card;
 pub mod crumb;
 pub mod din;
+pub mod fault;
 pub mod memory;
 pub mod sdram;
 pub mod pushusb;
@@ -39,6 +40,7 @@ fn panic(info: &PanicInfo) -> ! {
 #[cortex_m_rt::exception]
 unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
     crumb::end(crumb::End::HardFault, frame.pc());
+    crumb::fault(crumb::FaultStatus::read());
     embassy_stm32::pac::GPIOC.bsrr().write(|w| w.set_bs(6, true));
     embassy_stm32::pac::GPIOG.bsrr().write(|w| w.set_bs(6, true));
     loop {

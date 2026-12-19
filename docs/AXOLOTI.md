@@ -108,6 +108,13 @@ the SDRAM as well (`memory.rs`). Every boot tests all 8 MB first; a failure
 is reported on the console and the red LED, and the firmware stays up for
 updates.
 
+Open: one build (`a4531f8`) crashed in the write loop of the memory test on
+its first start and was rolled back; the builds before it, with the same
+memory code, did not. Cause unknown. Since then bus errors during the memory
+test are counted instead of crashing (`fault.rs`), so the firmware stays up
+and prints what the CPU reported, and every crash record carries the CPU's
+fault status.
+
 Stage 4: `neopush` is the Linux main loop transplanted: every 500 µs it
 feeds Push and DIN input into the core, calls `poll(now_us)` and renders.
 The synth side is DIN MIDI (notes and clock out; clock, transport and remote

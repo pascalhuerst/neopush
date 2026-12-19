@@ -25,7 +25,7 @@ use embassy_time::{Duration, Instant, Ticker};
 use embassy_usb::host::BusState;
 use neopush_axoloti::bridge::{MidiPipe, PipeIn, PipeOut};
 use neopush_axoloti::crumb::{self, Stage};
-use neopush_axoloti::{board, card, din, memory, pushusb, sdram, sdram_init, update};
+use neopush_axoloti::{board, card, din, fault, memory, pushusb, sdram, sdram_init, update};
 use neopush_core::hal::MidiIn;
 use neopush_core::midi::MidiParser;
 use neopush_core::push::{Push, PushEvent};
@@ -108,10 +108,28 @@ async fn main(spawner: Spawner) {
 
     // External memory first: the sequencer state lives there.
     crumb::stage(Stage::SdramInit);
+    // If the memory refuses accesses, count that instead of crashing.
+    fault::catch_bus_errors();
     let ram = sdram_init!(p);
     crumb::stage(Stage::SdramTest);
     // SAFETY: the SDRAM was just initialised and nothing uses it yet.
-    if let Err(bad) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
+    let tested = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) };
+    if let Some(errors) = fault::stop_catching() {
+        red.set_high();
+        loop {
+            log::error!(
+                "SDRAM: {} bus errors during the memory test. First: {} (cfsr {:#010x}, address {:#010x}); test result {:?}",
+                errors.count,
+                errors.first.cause(),
+                errors.first.cfsr,
+                errors.first.address().unwrap_or(0),
+                tested.is_ok()
+            );
+            sdram::log_registers();
+            embassy_time::Timer::after_secs(2).await;
+        }
+    }
+    if let Err(bad) = tested {
         // Without memory there is no sequencer. Stay up for the console and
         // for firmware updates, and say so.
         red.set_high();
