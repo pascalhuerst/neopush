@@ -22,6 +22,9 @@
 //! is safe. The board has no card-detect switch in use: an idle card is
 //! checked every two seconds.
 
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use aligned::{Aligned, A4};
 use block_device_driver::BlockDevice as _;
 use block_device_adapters::{BufStream, StreamSlice};
@@ -230,6 +233,10 @@ impl Client {
 
         while shared.job.is_none() {
             match self.queue[0] {
+                Some(Request::SaveProject(_) | Request::SaveSettings) if !shared.mounted => {
+                    // Say why, instead of the core's general "save failed".
+                    app.storage_failed("NOT SAVED - no usable SD card (see console)");
+                }
                 Some(Request::SaveProject(slot)) => app.save_project(slot, &mut ram(&mut shared)),
                 Some(Request::SaveSettings) => app.save_settings(&mut ram(&mut shared)),
                 Some(Request::LoadProject(slot)) => {
@@ -362,8 +369,41 @@ async fn find_volume(device: &mut Device<'_>) -> Result<(u64, u64), Failed> {
             }
         }
     }
-    log::warn!("card: no FAT partition found - format the card as FAT32");
+    log::warn!(
+        "card: no FAT partition found (block 0 ends {:02x}{:02x}, partition types {:02x} {:02x} {:02x} {:02x}) - format the card as FAT32, not exFAT",
+        b[510], b[511], b[0x1C2], b[0x1D2], b[0x1E2], b[0x1F2]
+    );
     Err(Failed)
+}
+
+mod heapless_debug {
+    /// A short piece of formatted text without allocation.
+    pub struct Text([u8; 48], usize);
+
+    impl Text {
+        pub fn new() -> Self {
+            Self([0; 48], 0)
+        }
+        pub fn as_str(&self) -> &str {
+            core::str::from_utf8(&self.0[..self.1]).unwrap_or("?")
+        }
+        /// Never 0, so 0 can mean "no text".
+        pub fn hash(&self) -> u8 {
+            self.0[..self.1].iter().fold(7u8, |h, &b| h.wrapping_mul(31).wrapping_add(b)) | 1
+        }
+    }
+
+    impl core::fmt::Write for Text {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            for &b in s.as_bytes().iter().filter(|b| b.is_ascii()) {
+                if self.1 < self.0.len() {
+                    self.0[self.1] = b;
+                    self.1 += 1;
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// What to do with a mounted card.
@@ -475,8 +515,24 @@ async fn mounted(device: &mut Device<'_>, op: Op<'_>) -> Result<Done, Failed> {
 
 /// Serves one inserted card until it fails or disappears.
 async fn serve(sdmmc: &mut Sdmmc<'static>, card: &Card) -> Result<(), Failed> {
-    // No message for this one: without a card it fails every time.
-    let mut device: Device<'_> = sdio::BlockDevice::new_sd_card(sdmmc, CLOCK_HZ, Delay).await.map_err(|_| Failed)?;
+    // Without a card this fails every two seconds, so the reason is only
+    // printed when it changes.
+    static LAST_REASON: AtomicU8 = AtomicU8::new(0);
+    let mut device: Device<'_> = match sdio::BlockDevice::new_sd_card(sdmmc, CLOCK_HZ, Delay).await {
+        Ok(device) => {
+            LAST_REASON.store(0, Ordering::Relaxed);
+            device
+        }
+        Err(e) => {
+            // The error type has no stable numbering; its debug text does.
+            let mut text = heapless_debug::Text::new();
+            let _ = write!(text, "{:?}", e);
+            if LAST_REASON.swap(text.hash(), Ordering::Relaxed) != text.hash() {
+                log::warn!("card: no usable card ({}). Is one inserted? Trying again every 2 s.", text.as_str());
+            }
+            return Err(Failed);
+        }
+    };
     let megabytes = device.size().await.map_err(failed("reading the card size"))? / (1024 * 1024);
 
     {
