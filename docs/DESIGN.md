@@ -284,6 +284,14 @@ are files in `~/.local/share/neopush/projects` (`--projects <dir>` to change).
 Loading keeps the transport running; sounding notes are cut at the switch.
 Saving is always explicit; there is no autosave.
 
+**Undo** puts a pattern back as it was before the last gesture that
+changed it: a tap, a button press, or one touch of an encoder with all its
+turning. Pressing Undo again brings the change back (redo). It covers
+everything that edits a pattern, including a new or frozen generator melody
+and Delete / Duplicate on a pattern in the session view. One level; the
+button is lit while there is something to undo. Not covered: scale,
+swing, tempo, mutes, track types, and loading a project (which clears it).
+
 A tap on an empty step creates a note, a tap on a note removes it. Holding a
 note and turning an encoder edits it and keeps it.
 
@@ -318,7 +326,7 @@ highest degree and are not shown on the grid.
    version): velocity and note length shaping, repeats/ratchets, rests and
    phrasing, chords, motif repetition and variation, call and response
    between tracks, per-parameter locks, a second page of parameters.
-4. Undo, ratchets, parameter (CC) lanes.
+4. Ratchets, parameter (CC) lanes. (Undo: done, one level.)
 
 ## Companion to the Neuzeit Drop (*proposal*)
 

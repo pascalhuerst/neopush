@@ -258,6 +258,14 @@ pub struct App {
     confirm_load: Option<u8>,
     /// Device settings changed and need saving.
     settings_changed: bool,
+    /// Undo: the pattern (`undo_key` = track, pattern number) as it was
+    /// before the last gesture that changed it.
+    undo_pattern: Pattern,
+    undo_key: Option<(u8, u8)>,
+    /// A pattern as it was when the current gesture began; becomes the undo
+    /// state once the gesture has changed that pattern.
+    before_pattern: Pattern,
+    before_key: Option<(u8, u8)>,
     /// Page of the setup screen: 0 = settings, 1 = track types.
     setup_page: u8,
     /// Colour of notes on the step pads: index into [`Rgb::HUES`].
@@ -321,6 +329,10 @@ impl App {
             settings_changed: false,
             platform: "",
             storage_problem: None,
+            undo_pattern: Pattern::new(TrackKind::Drum),
+            undo_key: None,
+            before_pattern: Pattern::new(TrackKind::Drum),
+            before_key: None,
             setup_page: 0,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
@@ -379,6 +391,63 @@ impl App {
 
     /// Handles a control event from the Push. `out` is the instrument output.
     pub fn on_push_event<S: MidiOut>(&mut self, event: PushEvent, out: &mut S) -> Result<(), S::Error> {
+        // Undo works per gesture: a press, or one touch of an encoder with
+        // all its turning. Remember the pattern the gesture is about ...
+        let begins_gesture = match event {
+            PushEvent::ButtonPressed(button) => button != Button::Undo,
+            PushEvent::PadPressed { .. } | PushEvent::EncoderTouched { touched: true, .. } => true,
+            _ => false,
+        };
+        if begins_gesture {
+            let (track, pattern) = match event {
+                // Session view: a pad is a pattern (Delete, Duplicate act on it).
+                PushEvent::PadPressed { pad, .. } if self.view == View::Session => (pad.x as usize, 7 - pad.y as usize),
+                _ => (self.track, self.seq.tracks[self.track].active()),
+            };
+            self.before_pattern.clone_from(&self.seq.tracks[track].patterns[pattern]);
+            self.before_key = Some((track as u8, pattern as u8));
+        }
+        let result = self.handle_push_event(event, out);
+        // ... and keep it as the undo state once the gesture has changed it.
+        // (Pressure and strip data come in floods and never edit anything.)
+        let edits = !matches!(
+            event,
+            PushEvent::PadPressure { .. } | PushEvent::ChannelPressure { .. } | PushEvent::TouchStrip { .. }
+        );
+        if let Some((track, pattern)) = self.before_key.filter(|_| edits) {
+            if self.seq.tracks[track as usize].patterns[pattern as usize] != self.before_pattern {
+                core::mem::swap(&mut self.undo_pattern, &mut self.before_pattern);
+                self.undo_key = self.before_key.take();
+            }
+        }
+        result
+    }
+
+    /// Undo button: puts the pattern back as it was before the last gesture
+    /// that changed it. Pressing again brings the change back (redo).
+    fn undo<S: MidiOut>(&mut self, out: &mut S) -> Result<(), S::Error> {
+        let Some((track, pattern)) = self.undo_key else {
+            self.message = Some("Nothing to undo");
+            return Ok(());
+        };
+        self.release_all_held(out)?;
+        core::mem::swap(&mut self.seq.tracks[track as usize].patterns[pattern as usize], &mut self.undo_pattern);
+        self.seq.refresh_generated();
+        self.before_key = None;
+        self.modified = true;
+        self.clamp_pages();
+        self.message = Some("Undone - press Undo again to redo");
+        Ok(())
+    }
+
+    /// The undo state no longer fits the project (other project, other
+    /// track type).
+    fn forget_undo(&mut self) {
+        self.undo_key = None;
+        self.before_key = None;
+    }
+
+    fn handle_push_event<S: MidiOut>(&mut self, event: PushEvent, out: &mut S) -> Result<(), S::Error> {
         self.dirty = true;
         // A pending load confirmation only survives until the next press.
         let mut confirm = None;
@@ -393,6 +462,7 @@ impl App {
                 Button::Mute => self.mute_held = true,
                 Button::Delete => self.delete_held = true,
                 Button::Accent => self.accent = !self.accent,
+                Button::Undo => self.undo(out)?,
                 Button::Automation if self.view == View::Note => self.start_generator(),
                 Button::FixedLength if self.view == View::Note => self.freeze_generator(),
                 Button::New if self.view == View::Note => {
@@ -536,6 +606,7 @@ impl App {
             TrackKind::Melodic => TrackKind::Drum,
         };
         if track.set_kind(kind) {
+            self.forget_undo();
             self.modified = true;
             self.lane = [0; TRACKS];
         } else {
@@ -771,6 +842,7 @@ impl App {
     /// gives an empty project). Playback continues; sounding notes are released.
     pub fn load_project<S: MidiOut, St: Storage>(&mut self, slot: u8, storage: &mut St, out: &mut S) -> Result<(), S::Error> {
         self.release_all_held(out)?;
+        self.forget_undo();
         let mut result = Ok(());
         self.seq.release_notes(|e: NoteEvent| {
             if result.is_ok() {
@@ -1558,6 +1630,7 @@ impl App {
         push.set_button(Button::Automation, if melodic && note_view { on_if(generating) } else { MonoLed::Off })?;
         push.set_button(Button::FixedLength, dim_if(generating && note_view))?;
         push.set_button(Button::New, dim_if(generating && note_view))?;
+        push.set_button(Button::Undo, dim_if(self.undo_key.is_some()))?;
         push.set_button(Button::Duplicate, if session { on_if(self.duplicate_held) } else { MonoLed::Off })?;
         for i in 0..8usize {
             let led = if matches!(self.view, View::Project | View::Setup) {
@@ -2204,6 +2277,54 @@ mod tests {
     }
 
     #[test]
+    fn undo_restores_the_pattern_before_the_last_gesture() {
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        button(&mut app, &mut out, Button::Undo);
+        assert_eq!(app.message, Some("Nothing to undo"));
+
+        // A tap is a gesture; undo takes the note away, undo again brings it back.
+        tap(&mut app, &mut out, 2, 7, 100);
+        tap(&mut app, &mut out, 5, 7, 100);
+        assert!(!drum_step(&app, 0, 0, 5).is_empty());
+        button(&mut app, &mut out, Button::Undo);
+        assert!(drum_step(&app, 0, 0, 5).is_empty(), "the last tap is undone");
+        assert!(!drum_step(&app, 0, 0, 2).is_empty(), "the one before stays");
+        button(&mut app, &mut out, Button::Undo);
+        assert!(!drum_step(&app, 0, 0, 5).is_empty(), "redo");
+
+        // One touch of an encoder with all its turning is one gesture.
+        let length = app.seq.tracks[0].pat().length;
+        turn_coarse(&mut app, &mut out, 0, -2);
+        assert_ne!(app.seq.tracks[0].pat().length, length);
+        button(&mut app, &mut out, Button::Undo);
+        assert_eq!(app.seq.tracks[0].pat().length, length);
+        assert!(!drum_step(&app, 0, 0, 5).is_empty(), "only the encoder gesture is undone");
+
+        // Things that do not edit the pattern leave the undo state alone.
+        button(&mut app, &mut out, Button::Undo); // redo: short again
+        button(&mut app, &mut out, Button::Shift);
+        button(&mut app, &mut out, Button::Play);
+        button(&mut app, &mut out, Button::Undo);
+        assert_eq!(app.seq.tracks[0].pat().length, length);
+
+        // Session view: clearing a pattern with Delete + pad can be undone.
+        button(&mut app, &mut out, Button::Session);
+        app.on_push_event(PushEvent::ButtonPressed(Button::Delete), &mut out).unwrap();
+        tap(&mut app, &mut out, 0, 7, 100);
+        app.on_push_event(PushEvent::ButtonReleased(Button::Delete), &mut out).unwrap();
+        assert!(app.seq.tracks[0].patterns[0].is_empty());
+        button(&mut app, &mut out, Button::Undo);
+        assert!(!app.seq.tracks[0].patterns[0].is_empty());
+
+        // A loaded project starts without undo history.
+        let mut storage = crate::seq::project::tests::MemStorage::default();
+        app.load_project(3, &mut storage, &mut out).unwrap();
+        button(&mut app, &mut out, Button::Undo);
+        assert_eq!(app.message, Some("Nothing to undo"));
+    }
+
+    #[test]
     fn platform_status_on_the_display() {
         let mut app = App::new();
         let mut out = Capture::default();
@@ -2299,7 +2420,14 @@ mod tests {
         let mut out = Capture::default();
         tap(&mut app, &mut out, 3, 7, 127);
         app.render(&mut push).unwrap();
-        assert_eq!(&push.out().0[first..], &[vec![0x90, Pad::new(3, 7).note(), Rgb::YELLOW.value()]]);
+        assert_eq!(
+            &push.out().0[first..],
+            &[
+                vec![0x90, Pad::new(3, 7).note(), Rgb::YELLOW.value()],
+                // There is something to undo now.
+                vec![0xB0, Button::Undo.cc(), MonoLed::DIM.value()],
+            ]
+        );
         // Every track type renders, also in the scale view and while holding a step.
         button(&mut app, &mut out, Button::Lower(5));
         down(&mut app, &mut out, 1, 1, 100);

@@ -168,7 +168,7 @@ impl Step {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct DrumPattern {
     /// MIDI note of each sound.
     pub notes: [u8; LANES],
@@ -257,7 +257,7 @@ impl MelodicStep {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct MelodicPattern {
     steps: [MelodicStep; MAX_STEPS],
 }
@@ -290,7 +290,7 @@ impl Default for MelodicPattern {
 // No allocator, so the large variant cannot be boxed; every pattern reserves
 // the space of a drum pattern.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub enum PatternData {
     Drum(DrumPattern),
     Melodic(MelodicPattern),
@@ -305,7 +305,7 @@ pub enum TrackKind {
 }
 
 /// One pattern of a track: its notes plus loop length and step resolution.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Pattern {
     /// Loop length in steps, `1..=MAX_STEPS`.
     pub length: u16,
