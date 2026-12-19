@@ -43,6 +43,23 @@ pub struct GenPattern {
     /// Phrase, `0..=100`: share of notes played as a quick burst of two to
     /// four hits inside their step.
     pub ratchet: u8,
+    /// Motif: the melody is a figure of this many notes that comes again
+    /// and again. `0` = off (every note on its own), else `2..=MAX_MOTIF`.
+    pub motif: u8,
+    /// Motif, `0..=100`: share of notes in the repetitions that differ from
+    /// the figure.
+    pub variation: u8,
+    /// Motif: each repetition is this many scale notes higher (or lower)
+    /// than the one before, `-MAX_SEQUENCE..=MAX_SEQUENCE`.
+    pub sequence: i8,
+    /// Chords, `0..=100`: share of notes that become a chord.
+    pub chords: u8,
+    /// Chords: notes per chord, `2..=4`, stacked in thirds of the scale.
+    pub chord_size: u8,
+    /// Call and response: which phrases this pattern plays in.
+    pub role: Role,
+    /// Call and response: phrase length in steps.
+    pub phrase: u8,
     /// Scale position of the lowest possible note.
     pub base: u8,
     pub seed: u32,
@@ -56,12 +73,37 @@ pub struct GenPattern {
     ratchets: [u8; MAX_STEPS],
 }
 
+/// Which phrases a pattern plays in. Two patterns on different tracks, one
+/// `Call` and one `Answer` with the same phrase length, take turns.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// Plays all the time.
+    Solo,
+    /// Plays in the first, third, ... phrase.
+    Call,
+    /// Plays in the second, fourth, ... phrase.
+    Answer,
+}
+
+impl Role {
+    pub const ALL: [Role; 3] = [Role::Solo, Role::Call, Role::Answer];
+    pub const fn name(self) -> &'static str {
+        match self {
+            Role::Solo => "Solo",
+            Role::Call => "Call",
+            Role::Answer => "Answer",
+        }
+    }
+}
+
 pub const MAX_RANGE: u8 = 24;
+pub const MAX_MOTIF: u8 = 8;
+pub const MAX_SEQUENCE: i8 = 7;
 /// Largest velocity change by `accent` and by `vel_var`, at 100 %.
 const MAX_ACCENT: i32 = 40;
 const MAX_VEL_VAR: i32 = 40;
 /// Number of shape parameters in [`GenPattern::extra`].
-pub const EXTRA: usize = 8;
+pub const EXTRA: usize = 15;
 /// Most hits a ratcheted step has.
 pub const MAX_RATCHET: u8 = 4;
 
@@ -98,6 +140,13 @@ impl GenPattern {
             rests: 0,
             repeat: 0,
             ratchet: 0,
+            motif: 0,
+            variation: 0,
+            sequence: 0,
+            chords: 0,
+            chord_size: 3,
+            role: Role::Solo,
+            phrase: 16,
             base,
             seed,
             muted: 0,
@@ -110,7 +159,11 @@ impl GenPattern {
     /// The parameters added after the first file format, in file order.
     /// New ones are appended; old files simply have fewer.
     pub fn extra(&self) -> [u8; EXTRA] {
-        [self.velocity, self.accent, self.vel_var, self.length, self.len_var, self.rests, self.repeat, self.ratchet]
+        [
+            self.velocity, self.accent, self.vel_var, self.length, self.len_var, self.rests, self.repeat, self.ratchet,
+            self.motif, self.variation, (self.sequence + MAX_SEQUENCE) as u8, self.chords, self.chord_size,
+            self.role as u8, self.phrase,
+        ]
     }
 
     /// Takes over as many of [`GenPattern::extra`] as `values` has.
@@ -124,6 +177,16 @@ impl GenPattern {
         self.rests = get(5, self.rests).min(100);
         self.repeat = get(6, self.repeat).min(100);
         self.ratchet = get(7, self.ratchet).min(100);
+        self.motif = match get(8, self.motif) {
+            0 | 1 => 0,
+            n => n.min(MAX_MOTIF),
+        };
+        self.variation = get(9, self.variation).min(100);
+        self.sequence = get(10, (self.sequence + MAX_SEQUENCE) as u8).min(2 * MAX_SEQUENCE as u8) as i8 - MAX_SEQUENCE;
+        self.chords = get(11, self.chords).min(100);
+        self.chord_size = get(12, self.chord_size).clamp(2, 4);
+        self.role = Role::ALL[(get(13, self.role as u8) as usize).min(Role::ALL.len() - 1)];
+        self.phrase = get(14, self.phrase).clamp(1, MAX_STEPS as u8);
     }
 
     /// The generated note of a step (also present when the step is muted).
@@ -177,11 +240,24 @@ impl GenPattern {
             if !has_pulse(step) {
                 continue;
             }
-            let h = hash(self.seed, pulse, self.mutations[pulse as usize] as u32);
+            // With a motif the notes of the figure come round again: the
+            // random numbers are taken by the place in the figure instead of
+            // the place in the pattern, and the walk starts over with each
+            // repetition. A varied note uses its own number.
+            let motif = self.motif as u32;
+            let (place, round) = if motif >= 2 { (pulse % motif, pulse / motif) } else { (pulse, 0) };
+            let varied = round > 0 && hash(self.seed ^ 0x0071_F000, pulse, 0) % 100 < self.variation as u32;
+            let source = if varied { 0x1000 + pulse } else { place };
+            let h = hash(self.seed, source, self.mutations[pulse as usize] as u32);
+            if motif >= 2 && place == 0 {
+                position = 0;
+            }
             pulse += 1;
             // Move towards a random target, but no further than the contour allows.
             let target = (h % range as u32) as i32;
             position += (target - position).clamp(-max_jump, max_jump);
+            // Each repetition of the figure a few notes higher or lower.
+            let position = (position + round as i32 * self.sequence as i32).clamp(0, range - 1);
             let mut note = position;
             if (h >> 16) % 100 < self.harmony as u32 {
                 // Pull onto the nearest chord tone inside the range.
@@ -229,7 +305,22 @@ impl GenPattern {
             }
             let mut params = Step::new(velocity.clamp(1, 127) as u8, note_length as u8);
             params.probability = self.chance.min(100);
-            self.steps[step] = MelodicStep { step: params, pitches: [pitch, Pitch::NONE, Pitch::NONE, Pitch::NONE] };
+            // Call and response: silent in the other pattern's phrases.
+            let odd_phrase = (step / self.phrase.max(1) as usize) % 2 == 1;
+            match self.role {
+                Role::Call if odd_phrase => continue,
+                Role::Answer if !odd_phrase => continue,
+                _ => {}
+            }
+            let mut pitches = [pitch, Pitch::NONE, Pitch::NONE, Pitch::NONE];
+            if (phrase >> 4) % 100 < self.chords as u32 {
+                // Stack thirds of the scale on the note, as far as they exist.
+                let root = pitch.octave() as i32 * scale.len() as i32 + pitch.degree() as i32;
+                for (i, slot) in pitches.iter_mut().enumerate().take(self.chord_size.clamp(2, 4) as usize).skip(1) {
+                    *slot = scale.pitch_at(root + 2 * i as i32).unwrap_or(Pitch::NONE);
+                }
+            }
+            self.steps[step] = MelodicStep { step: params, pitches };
         }
     }
 
@@ -413,6 +504,76 @@ mod tests {
         assert!(bursts.iter().all(|b| (1..=MAX_RATCHET).contains(b)));
         let n = bursts.iter().filter(|&&b| b > 1).count();
         assert!((3..13).contains(&n), "about half, got {bursts:?}");
+    }
+
+    #[test]
+    fn motif_repeats_a_figure_with_variation_and_sequence() {
+        let mut g = GenPattern::new(28, 21);
+        g.pulses = 16;
+        g.range = 12;
+        g.contour = 100;
+        g.harmony = 0;
+        g.motif = 4;
+        g.generate(16, &C_MINOR);
+        let n = notes(&g, 16, &C_MINOR);
+        assert!(n[..4].iter().any(|&x| x != n[0]), "the figure is not one note: {n:?}");
+        for round in 1..4 {
+            assert_eq!(n[round * 4..round * 4 + 4], n[..4], "repetition {round}: {n:?}");
+        }
+        // Variation changes some notes of the repetitions, never the first statement.
+        g.variation = 50;
+        g.generate(16, &C_MINOR);
+        let v = notes(&g, 16, &C_MINOR);
+        assert_eq!(v[..4], n[..4]);
+        let changed = (4..16).filter(|&s| v[s] != n[s]).count();
+        assert!((1..12).contains(&changed), "some notes vary, got {changed}: {v:?}");
+        // Sequence: each repetition one scale note higher.
+        g.variation = 0;
+        g.sequence = 1;
+        g.range = 24;
+        g.contour = 20;
+        g.generate(16, &C_MINOR);
+        let position = |g: &GenPattern, s: usize| {
+            let p = g.step(s).pitches[0];
+            p.octave() as i32 * 7 + p.degree() as i32
+        };
+        for s in 0..12 {
+            assert_eq!(position(&g, s + 4), position(&g, s) + 1, "step {s}");
+        }
+    }
+
+    #[test]
+    fn chords_and_call_and_response() {
+        let mut g = GenPattern::new(28, 4);
+        g.pulses = 16;
+        g.generate(16, &C_MINOR);
+        let melody = notes(&g, 16, &C_MINOR);
+        assert!((0..16).all(|s| g.step(s).pitches[1].is_none()), "single notes by default");
+
+        g.chords = 100;
+        g.chord_size = 3;
+        g.generate(16, &C_MINOR);
+        assert_eq!(notes(&g, 16, &C_MINOR), melody, "the melody is the lowest note of each chord");
+        for s in 0..16 {
+            let p = g.step(s).pitches;
+            let at = |i: usize| p[i].octave() as i32 * 7 + p[i].degree() as i32;
+            assert_eq!((at(1) - at(0), at(2) - at(0)), (2, 4), "thirds of the scale");
+            assert!(p[3].is_none());
+        }
+        g.chords = 0;
+
+        // Call and Answer with the same phrase length never play together
+        // and together cover what Solo plays.
+        g.phrase = 4;
+        g.role = Role::Call;
+        g.generate(16, &C_MINOR);
+        assert_eq!(rhythm(&g, 16), "xxxx....xxxx....");
+        let call = notes(&g, 16, &C_MINOR);
+        g.role = Role::Answer;
+        g.generate(16, &C_MINOR);
+        assert_eq!(rhythm(&g, 16), "....xxxx....xxxx");
+        let answer = notes(&g, 16, &C_MINOR);
+        assert!((0..16).all(|s| call[s].or(answer[s]) == melody[s]));
     }
 
     #[test]

@@ -204,7 +204,7 @@ generated melody can be frozen into notes in place.
 | Control | Function |
 |---|---|
 | Automation | Turn the generator on for the active pattern (must be empty). Lit while it is on |
-| In / Out | Turn between the two parameter pages, NOTES and SHAPE (Left / Right page through the steps here, as in every note view) |
+| In / Out | Turn between the three parameter pages, NOTES, SHAPE and MOTIF (Left / Right page through the steps here, as in every note view) |
 | **Page 1, NOTES** | |
 | Encoder 1 Steps | Pattern length |
 | Encoder 2 Pulses | Number of notes, spread evenly over the steps (euclidean) |
@@ -223,6 +223,14 @@ generated melody can be frozen into notes in place.
 | Encoder 6 Rests | Share of notes left out. The holes belong to the melody: the same ones every time round (Chance on page 1 rolls anew each time). The first note always plays |
 | Encoder 7 Repeat | Share of notes that repeat the note before them |
 | Encoder 8 Ratchet | Share of notes played as a burst of two to four quick hits inside their step |
+| **Page 3, MOTIF** | |
+| Encoder 1 Motif | Off, or a figure of 2–8 notes that the melody keeps repeating instead of running on freely |
+| Encoder 2 Variatn | Share of notes in the repetitions that differ from the figure (the first statement is never varied) |
+| Encoder 3 Sequence | Each repetition is moved by this many scale notes (−7…+7): a rising or falling sequence, kept inside Range |
+| Encoder 4 Chords | Share of notes that become a chord |
+| Encoder 5 Size | Notes per chord (2–4), stacked in thirds of the global scale above the melody note |
+| Encoder 6 Role | Solo = plays always. Call = plays in the 1st, 3rd, … phrase; Answer = in the 2nd, 4th, … |
+| Encoder 7 Phrase | Phrase length in steps for Call / Answer (default 16) |
 | New | New seed: another melody with the same settings |
 | Octave / Up / Down | Move the melody's register (and the view with it) |
 | Any pad in a note's column | Drop that note / bring it back (dropped notes show red) |
@@ -237,6 +245,14 @@ Ratchets are not shown on the pads, and freezing a melody into notes turns
 a burst into a single note (hand-made steps cannot ratchet yet). The MIDI channel of the
 track cannot be changed while the generator screen is shown (all eight
 encoders are taken); set it before, or freeze first.
+
+Call and response is two generated patterns on two tracks, one set to Call
+and one to Answer, with the same Phrase length, step resolution and pattern
+length: they take turns and never play together. The answer is its own
+melody (its own seed and settings); it does not imitate the call. Give both
+the same Motif settings and a different seed for a related answer. A pattern
+shorter than two phrases only ever reaches the first phrase, so an Answer
+there stays silent.
 
 Session view
 

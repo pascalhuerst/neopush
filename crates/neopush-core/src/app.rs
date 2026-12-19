@@ -11,7 +11,7 @@ use crate::push::{BiColor, BiLed, Button, Display, Encoder, MonoLed, Pad, Push, 
 use crate::scale::{Pitch, Scale, ScaleKind, NOTE_NAMES};
 use crate::midi::MidiMessage;
 use crate::seq::project;
-use crate::seq::generate::{GenPattern, MAX_RANGE};
+use crate::seq::generate::{GenPattern, Role, MAX_MOTIF, MAX_RANGE, MAX_SEQUENCE};
 use crate::seq::Quantize;
 use crate::seq::{
     DrumPattern, MelodicPattern, NoteEvent, Output, Pattern, PatternData, Resolution, Sequencer, Step, Track,
@@ -169,7 +169,8 @@ enum Screen {
 /// Pages of the setup screen (Left / Right, or In / Out).
 const SETUP_PAGES: u8 = 2;
 /// Pages of the generator screen (In / Out: Left / Right page the steps there).
-const GEN_PAGES: u8 = 2;
+const GEN_PAGES: u8 = 3;
+const COARSE_PHRASE: &[i32] = &[2, 4, 8, 16, 32];
 const COARSE_GEN_LENGTH: &[i32] = &[1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
 
 /// Storage slot holding the device settings (not a project).
@@ -709,6 +710,28 @@ impl App {
         let length = pattern.length as i32;
         let PatternData::Generative(g) = &mut pattern.data else { return };
         let percent = |value: u8| adjust(fine, value as i32, delta, COARSE_PROBABILITY).clamp(0, 100) as u8;
+        if self.gen_page == 2 {
+            match encoder {
+                // Off, then 2..=MAX_MOTIF notes.
+                0 => {
+                    g.motif = match (g.motif.max(1) as i32 + delta).clamp(1, MAX_MOTIF as i32) as u8 {
+                        1 => 0,
+                        n => n,
+                    }
+                }
+                1 => g.variation = percent(g.variation),
+                2 => g.sequence = (g.sequence as i32 + delta).clamp(-(MAX_SEQUENCE as i32), MAX_SEQUENCE as i32) as i8,
+                3 => g.chords = percent(g.chords),
+                4 => g.chord_size = (g.chord_size as i32 + delta).clamp(2, 4) as u8,
+                5 => {
+                    let index = Role::ALL.iter().position(|&r| r == g.role).unwrap_or(0) as i32 + delta;
+                    g.role = Role::ALL[index.clamp(0, Role::ALL.len() as i32 - 1) as usize];
+                }
+                6 => g.phrase = adjust(fine, g.phrase as i32, delta, COARSE_PHRASE).clamp(1, MAX_STEPS as i32) as u8,
+                _ => {}
+            }
+            return;
+        }
         if self.gen_page == 1 {
             match encoder {
                 0 => g.velocity = adjust(fine, g.velocity as i32, delta, COARSE_VELOCITY).clamp(1, 127) as u8,
@@ -1512,10 +1535,23 @@ impl App {
             }
             Screen::Generator => {
                 let Some(g) = self.generator() else { return };
-                let page = if self.gen_page == 1 { "SHAPE" } else { "NOTES" };
+                let page = ["NOTES", "SHAPE", "MOTIF"][self.gen_page as usize % 3];
                 let title =
                     fmt_buf!(60, "GENERATOR {}/{} {}  track {}  pattern {}", self.gen_page + 1, GEN_PAGES, page, t + 1, track.active() + 1);
                 d.set_title(0, title.as_str());
+                if self.gen_page == 2 {
+                    cells(d, 1, &[
+                        ("Motif", if g.motif < 2 { fmt_buf!(8, "Off") } else { fmt_buf!(8, "{} notes", g.motif) }),
+                        ("Variatn", fmt_buf!(8, "{}%", g.variation)),
+                        ("Sequence", fmt_buf!(8, "{:+}", g.sequence)),
+                        ("Chords", fmt_buf!(8, "{}%", g.chords)),
+                        ("Size", fmt_buf!(8, "{} notes", g.chord_size)),
+                        ("Role", fmt_buf!(8, "{}", g.role.name())),
+                        ("Phrase", fmt_buf!(8, "{} steps", g.phrase)),
+                    ]);
+                    d.set_line(3, if message.is_empty() { "In = shape page.  Call and Answer on two tracks take turns" } else { message });
+                    return;
+                }
                 if self.gen_page == 1 {
                     cells(d, 1, &[
                         ("Velocity", fmt_buf!(8, "{}", g.velocity)),
@@ -1527,7 +1563,7 @@ impl App {
                         ("Repeat", fmt_buf!(8, "{}%", g.repeat)),
                         ("Ratchet", fmt_buf!(8, "{}%", g.ratchet)),
                     ]);
-                    d.set_line(3, if message.is_empty() { "In = notes page.  Each value: the share of notes it applies to" } else { message });
+                    d.set_line(3, if message.is_empty() { "In = notes, Out = motif page.  Percent = share of the notes" } else { message });
                     return;
                 }
                 cells(d, 1, &[
@@ -2336,11 +2372,11 @@ mod tests {
 
         // On an empty melodic pattern the generator takes over the screen.
         button(&mut app, &mut out, Button::Automation);
-        assert!(title(&app, &mut d).contains(" GENERATOR 1/2 NOTES  track 5  pattern 1 "));
+        assert!(title(&app, &mut d).contains(" GENERATOR 1/3 NOTES  track 5  pattern 1 "));
         assert_eq!(count(&app), 5, "default: five pulses");
         // Out turns to the shape page: other parameters on the same encoders.
         button(&mut app, &mut out, Button::Out);
-        assert!(title(&app, &mut d).contains(" GENERATOR 2/2 SHAPE "));
+        assert!(title(&app, &mut d).contains(" GENERATOR 2/3 SHAPE "));
         turn_coarse(&mut app, &mut out, 0, -1); // velocity 90 -> 80
         turn_coarse(&mut app, &mut out, 1, 1); // accent 50 -> 66
         let g = app.generator().unwrap();
@@ -2350,8 +2386,23 @@ mod tests {
         assert_eq!((first, g.step(first).step.velocity), (0, 106), "the melody follows at once: 80 plus 66 % of the accent");
         turn_coarse(&mut app, &mut out, 0, 1);
         turn_coarse(&mut app, &mut out, 1, -1);
+        // And once more to the motif page.
+        button(&mut app, &mut out, Button::Out);
+        assert!(title(&app, &mut d).contains(" GENERATOR 3/3 MOTIF "));
+        turn(&mut app, &mut out, 0, 3); // Off -> 4 notes
+        turn(&mut app, &mut out, 5, 1); // Solo -> Call
+        turn(&mut app, &mut out, 2, -2);
+        let g = app.generator().unwrap();
+        assert_eq!((g.motif, g.role, g.sequence), (4, Role::Call, -2));
+        turn(&mut app, &mut out, 0, -3);
+        turn(&mut app, &mut out, 5, -1);
+        turn(&mut app, &mut out, 2, 2);
+        assert_eq!(app.generator().unwrap().motif, 0, "below two notes the motif is off");
+        button(&mut app, &mut out, Button::Out);
+        assert!(title(&app, &mut d).contains(" 3/3 "), "no page after the last");
         button(&mut app, &mut out, Button::In);
-        assert!(title(&app, &mut d).contains(" GENERATOR 1/2 NOTES "));
+        button(&mut app, &mut out, Button::In);
+        assert!(title(&app, &mut d).contains(" GENERATOR 1/3 NOTES "));
         // Encoders 1-8 are the generator parameters.
         turn(&mut app, &mut out, 1, 3);
         assert_eq!(count(&app), 8);
