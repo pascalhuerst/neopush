@@ -45,6 +45,10 @@ use crate::crumb::{self, Stage};
 const CLOCK_HZ: u32 = 24_000_000;
 /// How often an idle or missing card is looked at.
 const CHECK_EVERY: Duration = Duration::from_secs(2);
+/// Shown on the project screen while there is no card.
+pub const NO_CARD: &str = "NO SD CARD - projects cannot be saved or loaded";
+/// Shown when the card is left alone after a crash, see `neopush.rs`.
+pub const CARD_IGNORED: &str = "SD CARD NOT USED after a crash - power off and on to retry";
 /// Project slots on the card.
 const SLOTS: u8 = 64;
 const DIR: &str = "NEOPUSH";
@@ -222,9 +226,12 @@ impl Client {
         if core::mem::take(&mut shared.just_mounted) {
             app.set_project_slots(shared.slots);
             app.load_settings(&mut ram(&mut shared));
+            app.set_storage_problem(None);
         }
         if core::mem::take(&mut shared.just_lost) {
             app.set_project_slots(0);
+            app.set_storage_problem(Some(NO_CARD));
+            app.notify("SD card removed");
         }
         if core::mem::take(&mut shared.store_failed) {
             app.set_project_slots(shared.slots);

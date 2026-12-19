@@ -79,6 +79,16 @@ pub struct Boot {
     pub reset: &'static str,
 }
 
+static ROLLED_BACK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// For a user without the console: something about this start that they
+/// should know. Valid once [`run`] has been going for a moment.
+pub fn boot_notice() -> Option<&'static str> {
+    ROLLED_BACK
+        .load(core::sync::atomic::Ordering::Relaxed)
+        .then_some("UPDATE FAILED - the previous firmware was restored and is running")
+}
+
 /// Starts everything that must be in place before any code that can go
 /// wrong: takes the previous run's crash record, reads the reset cause and
 /// starts the watchdog. Call first thing in `main`, then hand the watchdog
@@ -162,6 +172,7 @@ pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, mut watchdog: W
     // images so the running one is always in the same place. What matters is
     // which of three situations this firmware is in.
     let state = boot_state.get_state();
+    ROLLED_BACK.store(matches!(state, Ok(State::Revert)), core::sync::atomic::Ordering::Relaxed);
     log::info!("== {} (built {}) ==", boot.name, env!("NEOPUSH_BUILD"));
     log::info!(
         "boot: reset by {}; {}",

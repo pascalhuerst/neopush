@@ -266,6 +266,11 @@ pub struct App {
     project_slots: u64,
     /// One-off text for the status line (errors, confirmations).
     message: Option<&'static str>,
+    /// From the platform: what it runs on, for the setup screen's title.
+    platform: &'static str,
+    /// From the platform: a standing problem with the storage, shown on
+    /// the project screen for as long as it lasts.
+    storage_problem: Option<&'static str>,
     duplicate_held: bool,
     /// Per encoder: is a finger on it, and raw ticks not yet turned into a step.
     encoder_touched: [bool; 11],
@@ -309,6 +314,8 @@ impl App {
             modified: false,
             confirm_load: None,
             settings_changed: false,
+            platform: "",
+            storage_problem: None,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
             show_velocity: true,
@@ -677,6 +684,28 @@ impl App {
     /// [`Request::LoadProject`] so the switch itself takes no time.
     pub fn pending_load(&self) -> Option<u8> {
         self.pending_load
+    }
+
+    /// Shows a one-off text on the status line, like the app's own
+    /// confirmations and errors. For things only the platform knows
+    /// ("update failed", "card removed"); it stays until the next press.
+    pub fn notify(&mut self, text: &'static str) {
+        self.message = Some(text);
+        self.dirty = true;
+    }
+
+    /// Names what the app runs on (board, firmware version). Shown in the
+    /// title of the setup screen, where one looks for such things.
+    pub fn set_platform_info(&mut self, text: &'static str) {
+        self.platform = text;
+        self.dirty = true;
+    }
+
+    /// Reports a standing storage problem ("no card"), or `None` when it is
+    /// over. The project screen shows it instead of its usage hint.
+    pub fn set_storage_problem(&mut self, problem: Option<&'static str>) {
+        self.storage_problem = problem;
+        self.dirty = true;
     }
 
     /// For platforms that write in the background: a save that
@@ -1406,7 +1435,11 @@ impl App {
                 track_cells(d, 3);
             }
             Screen::Setup => {
-                d.set_title(0, "SETUP");
+                if self.platform.is_empty() {
+                    d.set_title(0, "SETUP");
+                } else {
+                    d.set_title(0, fmt_buf!(64, "SETUP   {}", self.platform).as_str());
+                }
                 cells(d, 1, &[
                     ("Ctrl Ch", fmt_buf!(8, "{}", self.control_channel + 1)),
                     ("Switch", fmt_buf!(8, "{}", self.seq.quantize.name())),
@@ -1437,7 +1470,8 @@ impl App {
                     None => fmt_buf!(68, "Current project: {}    {}.{} BPM {}  {}", self.project + 1, bpm / 10, bpm % 10, sync, play),
                 };
                 d.set_line(1, state.as_str());
-                d.set_line(2, if message.is_empty() { "Tap pad = load project     Shift + tap = save here" } else { message });
+                let hint = self.storage_problem.unwrap_or("Tap pad = load project     Shift + tap = save here");
+                d.set_line(2, if message.is_empty() { hint } else { message });
                 d.set_line(3, "Loading discards unsaved edits.  Press Browse to close");
             }
         }
@@ -2139,6 +2173,30 @@ mod tests {
         assert!(!title(&app, &mut d).contains("GENERATOR"));
         let mut push = Push::new(Capture::default());
         app.render(&mut push).unwrap();
+    }
+
+    #[test]
+    fn platform_status_on_the_display() {
+        let mut app = App::new();
+        let mut out = Capture::default();
+        let mut d = Display::new();
+        let line = |d: &Display, n| String::from_utf8_lossy(d.line(n)).into_owned();
+        app.set_platform_info("Axoloti abc1234");
+        app.set_storage_problem(Some("NO SD CARD"));
+        app.notify("UPDATE FAILED");
+        assert!(app.take_dirty());
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("UPDATE FAILED"), "a notice shows on the normal screen");
+        button(&mut app, &mut out, Button::Browse);
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("NO SD CARD"), "the storage problem replaces the hint");
+        app.set_storage_problem(None);
+        app.render_display(&mut d);
+        assert!(line(&d, 2).starts_with("Tap pad"));
+        button(&mut app, &mut out, Button::Browse);
+        button(&mut app, &mut out, Button::Device);
+        app.render_display(&mut d);
+        assert!(line(&d, 0).contains(" SETUP   Axoloti abc1234 "));
     }
 
     #[test]
