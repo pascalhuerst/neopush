@@ -3,6 +3,7 @@
 //! | Range (offset)       | Use                                            |
 //! |----------------------|------------------------------------------------|
 //! | 0 .. 1 MB            | the `App` (about 260 kB today)                 |
+//! | 1 MB .. 1.5 MB       | transfer buffer for the SD card (`card.rs`)    |
 //! | 7 MB .. 8 MB         | stack used once, while the `App` is created    |
 //!
 //! Why the detour with a second stack: `App::new()` builds the value on the
@@ -25,6 +26,21 @@ const _: () = assert!(size_of::<App>() <= APP_AREA);
 // Measured in the disassembly: creating the App takes twice its size in
 // stack (it is built, then moved), plus about 45 kB for the parts.
 const _: () = assert!(2 * size_of::<App>() + 128 * 1024 <= INIT_STACK_SIZE);
+
+const CARD_BUFFER_AT: usize = APP_AT + APP_AREA;
+/// Upper limit for a project file; the largest possible project is smaller.
+pub const CARD_BUFFER_SIZE: usize = 512 * 1024;
+const _: () = assert!(CARD_BUFFER_AT + CARD_BUFFER_SIZE <= INIT_STACK_TOP - INIT_STACK_SIZE);
+
+/// The transfer buffer for the SD card.
+///
+/// # Safety
+/// The SDRAM must be initialised and working, and this must be called at
+/// most once: the returned reference is the only one to that memory.
+pub unsafe fn card_buffer() -> &'static mut [u8] {
+    core::ptr::write_bytes(CARD_BUFFER_AT as *mut u8, 0, CARD_BUFFER_SIZE);
+    core::slice::from_raw_parts_mut(CARD_BUFFER_AT as *mut u8, CARD_BUFFER_SIZE)
+}
 
 /// Size of the sequencer state, for the log.
 pub const APP_SIZE: usize = size_of::<App>();

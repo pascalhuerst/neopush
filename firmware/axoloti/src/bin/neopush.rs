@@ -10,7 +10,8 @@
 //! - The sequencer does not depend on the Push: it keeps playing when the
 //!   Push is unplugged and redraws everything when it comes back.
 //! - Green LED: a Push is connected. Red LED: trouble, see the console.
-//! - Projects cannot be saved yet (no SD card support, stage 5).
+//! - Projects and settings are on the SD card (`card.rs`). Without a card
+//!   everything works except saving and loading.
 #![no_std]
 #![no_main]
 
@@ -18,14 +19,13 @@ use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::usart::{self, BufferedUart};
 use embassy_stm32::usb::HostDriver;
-use embassy_stm32::{bind_interrupts, peripherals, usb, Peri};
+use embassy_stm32::sdmmc::{self, Sdmmc};
+use embassy_stm32::{bind_interrupts, dma, peripherals, usb, Peri};
 use embassy_time::{Duration, Instant, Ticker};
 use embassy_usb::host::BusState;
 use neopush_axoloti::bridge::{MidiPipe, PipeIn, PipeOut};
 use neopush_axoloti::crumb::{self, Stage};
-use neopush_axoloti::storage::NoStorage;
-use neopush_axoloti::{board, din, memory, pushusb, sdram, sdram_init, update};
-use neopush_core::app::Request;
+use neopush_axoloti::{board, card, din, fault, memory, pushusb, sdram, sdram_init, update};
 use neopush_core::hal::MidiIn;
 use neopush_core::midi::MidiParser;
 use neopush_core::push::{Push, PushEvent};
@@ -35,11 +35,19 @@ bind_interrupts!(struct Irqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
     OTG_HS => usb::HostInterruptHandler<peripherals::USB_OTG_HS>;
     USART6 => usart::BufferedInterruptHandler<peripherals::USART6>;
+    SDIO => sdmmc::InterruptHandler<peripherals::SDIO>;
+    DMA2_STREAM3 => dma::InterruptHandler<peripherals::DMA2_CH3>;
 });
 
 /// Core period. The Linux app uses the same; the sequencer's own timing
 /// comes from the timestamps, this only bounds the jitter.
 const TICK: Duration = Duration::from_micros(500);
+
+/// A Push that is powered up together with the board answers on USB before
+/// it is ready to show things: LEDs set in its first moments stayed dark
+/// (seen on buttons that never change, like Shift and Session, until they
+/// were pressed). So everything is sent again a little later, twice.
+const REFRESH_AFTER: [Duration; 2] = [Duration::from_millis(1500), Duration::from_secs(4)];
 
 static DIN_TX: MidiPipe<1024> = MidiPipe::new();
 static DIN_RX: MidiPipe<256> = MidiPipe::new();
@@ -67,6 +75,11 @@ async fn host_task(driver: Host) -> ! {
     static BUS_STATE: BusState = BusState::new();
     let (ctrl, bus) = embassy_usb::host::bus(driver, &BUS_STATE);
     pushusb::serve(ctrl, bus, &PUSH).await
+}
+
+#[embassy_executor::task]
+async fn card_task(sdmmc: Sdmmc<'static>, card: &'static card::Card) -> ! {
+    card::run(sdmmc, card).await
 }
 
 #[embassy_executor::main]
@@ -101,10 +114,28 @@ async fn main(spawner: Spawner) {
 
     // External memory first: the sequencer state lives there.
     crumb::stage(Stage::SdramInit);
+    // If the memory refuses accesses, count that instead of crashing.
+    fault::catch_bus_errors();
     let ram = sdram_init!(p);
     crumb::stage(Stage::SdramTest);
     // SAFETY: the SDRAM was just initialised and nothing uses it yet.
-    if let Err(bad) = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) } {
+    let tested = unsafe { sdram::test(ram, sdram::SIZE / 4, 0x5EED_0001) };
+    if let Some(errors) = fault::stop_catching() {
+        red.set_high();
+        loop {
+            log::error!(
+                "SDRAM: {} bus errors during the memory test. First: {} (cfsr {:#010x}, address {:#010x}); test result {:?}",
+                errors.count,
+                errors.first.cause(),
+                errors.first.cfsr,
+                errors.first.address().unwrap_or(0),
+                tested.is_ok()
+            );
+            sdram::log_registers();
+            embassy_time::Timer::after_secs(2).await;
+        }
+    }
+    if let Err(bad) = tested {
         // Without memory there is no sequencer. Stay up for the console and
         // for firmware updates, and say so.
         red.set_high();
@@ -145,19 +176,42 @@ async fn main(spawner: Spawner) {
     let host = HostDriver::new_fs_host(p.USB_OTG_HS, p.PB15, p.PB14, Irqs);
     spawner.spawn(host_task(host).unwrap());
 
-    let mut storage = NoStorage;
+    // The SD card, served in the background.
+    static CARD: StaticCell<card::Card> = StaticCell::new();
+    // SAFETY: SDRAM works (tested above); called exactly once.
+    let card = &*CARD.init(card::Card::new(unsafe { memory::card_buffer() }));
+    if previous.is_some_and(|r| r.died_using_card()) {
+        // Same idea as the safe mode above, for the card only.
+        log::error!("neopush: the last start went down while using the SD card. Card NOT used this time; reset to try again.");
+    } else {
+        let sdmmc = Sdmmc::new_4bit(
+            p.SDIO,
+            p.DMA2_CH3,
+            p.PC12,
+            p.PD2,
+            p.PC8,
+            p.PC9,
+            p.PC10,
+            p.PC11,
+            Irqs,
+            Default::default(),
+        );
+        spawner.spawn(card_task(sdmmc, card).unwrap());
+    }
+    let mut storage = card::Client::new(card);
     let mut synth_out = PipeOut(&DIN_TX);
     let mut synth_in = PipeIn(&DIN_RX);
     let mut push_in = PipeIn(&PUSH.from_push);
     let mut push = Push::new(PipeOut(&PUSH.to_push));
     let mut push_parser = MidiParser::<256>::new();
     let mut synth_parser = MidiParser::<64>::new();
+    // Project list and settings arrive when the card has been read.
     app.set_project_slots(0);
-    app.load_settings(&mut storage);
 
     // Set when the Push has to be redrawn: after it was attached, and when
     // a redraw did not fit into the output queue and must be continued.
     let mut redraw = false;
+    let mut refresh_at: [Option<u64>; 2] = [None; 2];
     let mut dropped = 0u32;
     let mut ticks = 0u32;
     let mut buf = [0u8; 128];
@@ -173,6 +227,14 @@ async fn main(spawner: Spawner) {
             // believe its LEDs and display look like and draw from scratch.
             push = Push::new(PipeOut(&PUSH.to_push));
             let _ = push.clear_all();
+            redraw = true;
+            refresh_at = REFRESH_AFTER.map(|after| Some(now_us + after.as_micros()));
+        }
+        if let Some(due) = refresh_at.iter_mut().find(|at| at.is_some_and(|at| now_us >= at)) {
+            // Send everything once more (see REFRESH_AFTER): forget what was
+            // sent, the next render then repeats all of it.
+            *due = None;
+            push = Push::new(PipeOut(&PUSH.to_push));
             redraw = true;
         }
         green.set_level(PUSH.is_online().into());
@@ -192,16 +254,7 @@ async fn main(spawner: Spawner) {
         });
 
         dropped += app.poll(now_us, &mut synth_out).is_err() as u32;
-        while let Some(request) = app.take_request() {
-            match request {
-                Request::SaveProject(slot) => app.save_project(slot, &mut storage),
-                Request::LoadProject(slot) => {
-                    dropped += app.load_project(slot, &mut storage, &mut synth_out).is_err() as u32
-                }
-                Request::SaveSettings => app.save_settings(&mut storage),
-            }
-            dropped += app.poll(now_us, &mut synth_out).is_err() as u32;
-        }
+        dropped += storage.service(app, now_us, &mut synth_out);
 
         if (app.take_dirty() || redraw) && PUSH.is_online() {
             // The driver only sends what changed and only marks as sent what

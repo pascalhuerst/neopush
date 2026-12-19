@@ -183,6 +183,12 @@ pub async fn run(driver: UsbDriver, flash: Peri<'static, FLASH>, mut watchdog: W
                 // Look it up with: llvm-objdump -d target/thumbv7em-none-eabihf/release/<binary>
                 log::warn!("previous run: fault at pc {:#010x}", r.pc);
             }
+            if let Some(f) = r.fault.filter(|_| r.end == crumb::End::HardFault as u32) {
+                log::warn!("previous run: {} (cfsr {:#010x}, hfsr {:#010x})", f.cause(), f.cfsr, f.hfsr);
+                if let Some(address) = f.address() {
+                    log::warn!("previous run: refused address {:#010x}", address);
+                }
+            }
         }
         None => log::info!("previous run: none recorded (power was off)"),
     }

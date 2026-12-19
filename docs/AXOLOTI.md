@@ -24,7 +24,7 @@ GPL, used as a pin and register reference only; no code is copied).
 | Host port power | switch on PD7 (low = on), over-current flag on PD5 | built, polarity unverified |
 | USB device (micro) | OTG_FS; PA12 D+, PA11 D-; no VBUS sensing | built |
 | SDRAM | 8 MB, 16 bit, FMC SDRAM bank 1 at `0xC000_0000`; 12 row / 8 column bits, 4 internal banks, CAS 2 | not used yet |
-| SD card | SDIO 4 bit: PC8..PC11 data, PC12 clock, PD2 command | not used yet |
+| SD card | SDIO 4 bit: PC8..PC11 data, PC12 clock, PD2 command, DMA2 stream 3. No card-detect switch in use | built |
 | Audio codec | ADAU1961 on SAI1 + I2C | not needed |
 | Debug | SWD on PA13 / PA14 (header on the board) | not used |
 
@@ -96,7 +96,7 @@ the board runs from a DC supply.
 | 2 | Push on the USB host port, core Push driver over it | `push-test` | verified: enumeration, display, input and sustained output |
 | 3 | SDRAM up, memory test, the sequencer state placed in it | `neopush` | verified |
 | 4 | The real app: `neopush-core::app::App`, DIN MIDI as synth port, MIDI clock in/out | `neopush` | runs on the board; clock, hot-plug and drop counter not yet checked one by one |
-| 5 | Projects and settings on the SD card (`Storage` trait) | | open |
+| 5 | Projects and settings on the SD card (`Storage` trait) | `neopush` | storing and loading verified |
 | 6 | Power-up without a laptop, hot-plug robustness, timing measurements | | open |
 | side | Bootloader with swap + rollback, updates over USB without the button | `bootloader` + `update.rs` | install, boot, update and rollback verified |
 | later | CV / gate / trigger outputs (the board has two DAC pins and plenty of GPIO) | | open |
@@ -108,6 +108,13 @@ the SDRAM as well (`memory.rs`). Every boot tests all 8 MB first; a failure
 is reported on the console and the red LED, and the firmware stays up for
 updates.
 
+Open: one build (`a4531f8`) crashed in the write loop of the memory test on
+its first start and was rolled back; the builds before it, with the same
+memory code, did not. Cause unknown. Since then bus errors during the memory
+test are counted instead of crashing (`fault.rs`), so the firmware stays up
+and prints what the CPU reported, and every crash record carries the CPU's
+fault status.
+
 Stage 4: `neopush` is the Linux main loop transplanted: every 500 µs it
 feeds Push and DIN input into the core, calls `poll(now_us)` and renders.
 The synth side is DIN MIDI (notes and clock out; clock, transport and remote
@@ -117,7 +124,39 @@ control in). Differences from Linux, all in the platform:
   (console, red LED) instead of stalling the sequencer.
 - The Push may come and go. The sequencer keeps running without it and
   redraws from scratch when it is attached.
-- No storage yet: saving a project fails, nothing can be loaded.
+- Storage is the SD card and works in the background, see stage 5.
+
+Stage 5: the SD card (`card.rs`). Pure Rust: Embassy's SDIO driver, the
+`sdio` crate for the card protocol and `embedded-fatfs` for FAT16/FAT32, no
+heap.
+
+- **On the card:** directory `NEOPUSH` with `PROJ01.NPP` .. `PROJ64.NPP` and
+  `SETTINGS.NPS`. The content is the same as the Linux app's
+  `project-01.npp` / `settings.nps`, so files can be copied between laptop
+  and card (rename them). The card must be FAT formatted; the directory is
+  created on first use. Files get a fixed date: the board has no clock.
+- **The sequencer never waits for the card.** A background task owns the
+  card and moves whole files between it and a 512 kB buffer in the SDRAM;
+  the core saves into and loads from that buffer, which takes no time. A
+  project chosen for the next bar line is fetched as soon as it is chosen,
+  so the switch is on time. If the fetch is not finished at the bar line
+  (very late tap, or a save in between) the project switches when it is.
+- **Saving** shows "Project saved" when the data is handed over. If the
+  card then fails, the display says "SAVE FAILED - SD card error" and the
+  project counts as unsaved again.
+- **Safe against power loss and pulled cards:** a file is written under a
+  temporary name and renamed when complete (an interrupted rename is
+  finished at the next start); the file system is mounted anew for every
+  operation, nothing stays open or cached. An idle card is checked every
+  2 s, so inserting, pulling and swapping cards is noticed.
+- **Safe against a bad card:** if the firmware crashes or hangs in the
+  middle of a card operation, the next start says so and leaves the card
+  alone (one start only), instead of crashing in a loop.
+- Console: `card: N MB, M projects` when a card is mounted, one line per
+  fetch and store with its duration, `card: gone` when it disappears.
+
+The firmware image grew from 165 kB to 289 kB with this (the partition is
+384 kB). If space gets tight this is the first place to look.
 
 Whether the micro USB port should also be a USB MIDI device ("neopush", as
 on Linux) is postponed; that port is the console and update channel for now.
@@ -131,10 +170,9 @@ on Linux) is postponed; that port is the console and update channel for now.
    `cat /dev/ttyACM0` shows the boot report, `neopush: SDRAM ok ...`,
    `neopush: running` and a statistics line every 10 s.
 
-The Push then behaves as described in `docs/DESIGN.md`, with two limits for
-now: projects cannot be saved or loaded, and the setup screen's settings
-(control channel, switch timing, pad colours) are lost at power-off and
-report "SETTINGS NOT SAVED". Both go away with stage 5.
+The Push then behaves as described in `docs/DESIGN.md`. Projects and the
+setup screen's settings are stored on the SD card (below); without a card
+everything works except saving and loading.
 
 ## Building, installing, updating
 
@@ -270,6 +308,30 @@ MIDI out, console open):
 - [ ] Unplug the Push while playing: the synth keeps playing. Replug: the
       display and pads come back complete.
 - [ ] The line printed every 10 s shows `din dropped 0`.
+
+Stage 5, `./flash.sh neopush` with a FAT formatted SD card in the slot:
+
+- [x] Console prints `card: N MB, 0 projects` shortly after `neopush: running`.
+- [x] Browse, Shift + tap a pad: "Project saved", console prints
+      `card: stored slot 0 (N bytes) in T ms`, the pad turns green.
+- [x] Power-cycle: the console shows `1 projects`, the pad is blue, a tap
+      loads the project back.
+- [ ] Change something on the setup screen (Device), leave it, power-cycle:
+      the setting is still there.
+- [ ] While playing, tap another saved project: console prints
+      `card: fetched slot ...` right away, the switch happens on the bar
+      line without a hiccup.
+- [ ] Saving while playing causes no audible stutter and `din dropped 0`.
+- [ ] Pull the card: `card: gone` within 2 s, saving now says SAVE FAILED.
+      Put it back: `card: N MB, M projects` and the pads show the projects.
+- [ ] In the laptop the card shows `NEOPUSH/PROJ01.NPP`; copied to
+      `~/.local/share/neopush/projects/project-01.npp` the Linux app loads it.
+
+Power-up (board and Push powered together):
+
+- [ ] After a power cycle every button that should be lit is lit without
+      touching it (Shift, Session, ... dim). They were dark until pressed;
+      the Push state is now sent again 1.5 s and 4 s after it attaches.
 
 Updates (after one `./flash.sh push-test` in ROM mode):
 

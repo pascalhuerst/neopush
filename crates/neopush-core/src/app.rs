@@ -664,6 +664,22 @@ impl App {
         self.project
     }
 
+    /// The project that will be loaded at the next bar line, if any. A
+    /// platform with slow storage can fetch it ahead of the
+    /// [`Request::LoadProject`] so the switch itself takes no time.
+    pub fn pending_load(&self) -> Option<u8> {
+        self.pending_load
+    }
+
+    /// For platforms that write in the background: a save that
+    /// [`App::save_project`] reported as done did not reach the storage
+    /// after all. Shows `text` and marks the project as unsaved again.
+    pub fn storage_failed(&mut self, text: &'static str) {
+        self.message = Some(text);
+        self.modified = true;
+        self.dirty = true;
+    }
+
     /// A project load waits for the bar line while playing.
     fn load_due(&self) -> bool {
         self.pending_load.is_some() && (!self.seq.is_playing() || self.seq.ticks().is_multiple_of(self.seq.quantize.ticks()))
@@ -1514,7 +1530,7 @@ impl App {
         for button in [Button::Up, Button::Down, Button::OctaveUp, Button::OctaveDown] {
             push.set_button(button, dim_if(melodic))?;
         }
-        let bar = if session { self.bar_progress() } else { None };
+        let bar = self.bar_progress();
         for i in 0..TRACKS {
             let other = &self.seq.tracks[i];
             let color = kind_color(other.kind());
@@ -1527,8 +1543,8 @@ impl App {
             } else {
                 let mute_color = if other.muted { BiColor::Red } else { BiColor::Green };
                 let mute = match bar {
-                    // Session view while playing: the row fills up over the
-                    // bar; the colour still tells which tracks are muted.
+                    // While playing the row fills up over the bar; the
+                    // colour still tells which tracks are muted.
                     Some(now) if i <= now => BiLed::on(mute_color),
                     Some(_) => BiLed::dim(mute_color),
                     None if other.muted => BiLed::dim(BiColor::Red),
@@ -2111,7 +2127,31 @@ mod tests {
     }
 
     #[test]
-    fn session_view_shows_bar_progress_on_the_mute_row() {
+    fn background_storage_hooks() {
+        use crate::seq::project::tests::MemStorage;
+        let mut app = Box::new(App::new());
+        let mut out = Capture::default();
+        let mut storage = MemStorage::default();
+        // A load that waits for the bar line can be seen ahead of its request.
+        button(&mut app, &mut out, Button::Play);
+        run(&mut app, &mut out, 0, 100_000);
+        button(&mut app, &mut out, Button::Browse);
+        tap(&mut app, &mut out, 2, 7, 100);
+        assert_eq!(app.pending_load(), Some(2));
+        assert_eq!(app.take_request(), None, "not due before the bar line");
+        run(&mut app, &mut out, 100_500, 2_100_000);
+        assert_eq!(app.take_request(), Some(Request::LoadProject(2)));
+        assert_eq!(app.pending_load(), None);
+        // A save reported as done that later fails makes the project unsaved again.
+        app.save_project(4, &mut storage);
+        assert!(!app.is_modified());
+        app.storage_failed("SAVE FAILED");
+        assert!(app.is_modified());
+        assert_eq!(app.message, Some("SAVE FAILED"));
+    }
+
+    #[test]
+    fn mute_row_shows_bar_progress_while_playing() {
         let mut app = App::new();
         let mut out = Capture::default();
         let led = |app: &App, i: u8| {
@@ -2134,8 +2174,13 @@ mod tests {
         run(&mut app, &mut out, 1_100_500, 2_100_000); // into the next bar
         assert_eq!(app.bar_progress(), Some(0));
         assert!(app.take_dirty(), "progress redraws");
-        // The note view keeps the plain mute state.
+        // The note view shows the same bar.
         button(&mut app, &mut out, Button::Session);
+        assert_eq!(led(&app, 0), Some(BiLed::on(BiColor::Green).value()));
+        assert_eq!(led(&app, 5), Some(BiLed::dim(BiColor::Green).value()));
+        assert_eq!(led(&app, 7), Some(BiLed::dim(BiColor::Red).value()));
+        // Stopped: plain mute state again.
+        button(&mut app, &mut out, Button::Play);
         assert_eq!(led(&app, 5), Some(BiLed::on(BiColor::Green).value()));
     }
 
