@@ -141,7 +141,7 @@ To verify on hardware (new in this round)
 - [ ] Browse after an edit: title shows "unsaved edits", first tap warns, second tap loads
 - [ ] Device: encoders 1/2 change control channel and switch timing; lower buttons flip empty tracks between Drum and Melodic
 - [ ] Settings survive a restart of `neopush`
-- [ ] Note and session view while playing: the mute row fills left to right once per bar (bright = passed, dim = to come), muted tracks stay red; a pattern switch lands when it wraps
+- [ ] Note and session view while playing: the mute row fills left to right once per cycle of the selected track's pattern (bright = passed, dim = to come), muted tracks stay red
 - [ ] Setup: encoder 6 "Velocity" set to Full lights soft and loud notes equally bright (preview and step pads)
 - [ ] Setup: encoder 4 changes the note colour, encoder 5 the grid brightness; the top pad row previews both; notes on the step pads follow
 
