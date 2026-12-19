@@ -262,6 +262,7 @@ Setup screen (Device button)
 | Encoder 3 | Clock source: Internal (master) or External (slave). Not stored |
 | Encoder 4 | Notes: colour of notes on the step pads, any of the 14 hues (default yellow). Louder notes are brighter, in three levels |
 | Encoder 5 | Grid: brightness of empty steps. Dark = empty steps off, beat markers faint (default); Even = all faint, no beat markers; Bright = faint, beat markers half bright |
+| Encoder 6 | Velocity: Dimmed = softer notes are dimmer on the step pads (three levels, default); Full = every note at full brightness |
 | Top pad row | Preview of eight steps: beat marker, loud / medium / soft note, beat marker, empty, playhead on a note, empty |
 | Lower display buttons | Track type drum ↔ melodic. Only for a track whose patterns are all empty |
 

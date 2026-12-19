@@ -259,6 +259,9 @@ pub struct App {
     note_hue: u8,
     /// Brightness of the empty steps.
     grid: Grid,
+    /// Notes on the step pads are dimmer the softer they are. Off: every
+    /// note at full brightness.
+    show_velocity: bool,
     /// Bit per project slot that contains a saved project.
     project_slots: u64,
     /// One-off text for the status line (errors, confirmations).
@@ -308,6 +311,7 @@ impl App {
             settings_changed: false,
             note_hue: DEFAULT_NOTE_HUE,
             grid: Grid::Dark,
+            show_velocity: true,
             project_slots: 0,
             message: None,
             duplicate_held: false,
@@ -533,6 +537,7 @@ impl App {
                 let index = Grid::ALL.iter().position(|&g| g == self.grid).unwrap_or(0) as i32 + delta;
                 self.grid = Grid::ALL[index.clamp(0, Grid::ALL.len() as i32 - 1) as usize];
             }
+            5 => self.show_velocity = delta < 0,
             2 => {
                 let playing = self.seq.is_playing();
                 self.clock.set_source(if delta > 0 { ClockSource::External } else { ClockSource::Internal });
@@ -610,7 +615,7 @@ impl App {
     /// pad colours).
     pub fn save_settings<St: Storage>(&mut self, storage: &mut St) {
         let grid = Grid::ALL.iter().position(|&g| g == self.grid).unwrap_or(0) as u8;
-        let data = [self.control_channel, self.seq.quantize.index() as u8, self.note_hue, grid];
+        let data = [self.control_channel, self.seq.quantize.index() as u8, self.note_hue, grid, self.show_velocity as u8];
         let result = storage
             .begin_write(SETTINGS_SLOT)
             .and_then(|()| storage.write(SETTINGS_MAGIC))
@@ -625,8 +630,8 @@ impl App {
     /// Restores the device settings at start-up. Missing or damaged settings
     /// leave the defaults in place.
     pub fn load_settings<St: Storage>(&mut self, storage: &mut St) {
-        // Older files end after the first two settings.
-        let mut buf = [0u8; 8];
+        // Older files end after the first two or four settings.
+        let mut buf = [0u8; 9];
         let mut len = 0;
         if !matches!(storage.begin_read(SETTINGS_SLOT), Ok(true)) {
             return;
@@ -640,9 +645,12 @@ impl App {
         if len >= 6 && &buf[..4] == SETTINGS_MAGIC && buf[4] < 16 && (buf[5] as usize) < Quantize::ALL.len() {
             self.control_channel = buf[4];
             self.seq.quantize = Quantize::ALL[buf[5] as usize];
-            if len == 8 && (buf[6] as usize) < Rgb::HUES.len() && (buf[7] as usize) < Grid::ALL.len() {
+            if len >= 8 && (buf[6] as usize) < Rgb::HUES.len() && (buf[7] as usize) < Grid::ALL.len() {
                 self.note_hue = buf[6];
                 self.grid = Grid::ALL[buf[7] as usize];
+            }
+            if len == 9 {
+                self.show_velocity = buf[8] != 0;
             }
         }
         self.dirty = true;
@@ -1125,7 +1133,7 @@ impl App {
     /// Colour of a note on the step pads: the chosen hue, brighter = louder.
     fn note_color(&self, velocity: u8) -> Rgb {
         let hue = Rgb::HUES[self.note_hue as usize % Rgb::HUES.len()];
-        if velocity >= 100 {
+        if velocity >= 100 || !self.show_velocity {
             hue
         } else if velocity >= 50 {
             hue.dim()
@@ -1209,7 +1217,7 @@ impl App {
                 } else if position == Some(step) {
                     if has { Rgb::WHITE } else { Rgb::GREEN.dimmer() }
                 } else if has {
-                    if g.step(step).step.velocity >= 100 { GENERATOR_COLOR } else { GENERATOR_COLOR.dim() }
+                    if g.step(step).step.velocity >= 100 || !self.show_velocity { GENERATOR_COLOR } else { GENERATOR_COLOR.dim() }
                 } else if pitch.degree() == 0 {
                     Rgb::CYAN.dimmer()
                 } else {
@@ -1405,13 +1413,14 @@ impl App {
                     ("Clock", fmt_buf!(8, "{}", if sync == "EXT" { "External" } else { "Internal" })),
                     ("Notes", fmt_buf!(8, "{}", HUE_NAMES[self.note_hue as usize % HUE_NAMES.len()])),
                     ("Grid", fmt_buf!(8, "{}", self.grid.name())),
+                    ("Velocity", fmt_buf!(8, "{}", if self.show_velocity { "Dimmed" } else { "Full" })),
                 ]);
                 if !message.is_empty() {
                     d.set_line(2, message);
                 }
-                d.write(1, 43, "Top pads: colours");
+                d.write(1, 51, "Top pads: preview");
                 if message.is_empty() {
-                    d.write(2, 43, "Buttons below: type");
+                    d.write(2, 51, "Buttons: type");
                 }
                 for (i, tr) in self.seq.tracks.iter().enumerate() {
                     let name = match tr.kind() {
@@ -2022,7 +2031,11 @@ mod tests {
         assert_eq!(app.setup_color(Pad { x: 3, y: 7 }), Rgb::SPRING.dimmer());
         assert_eq!((app.setup_color(Pad { x: 4, y: 7 }), app.setup_color(Pad { x: 5, y: 7 })), (Rgb::GREY, Rgb::DARK_GREY));
         app.render_display(&mut d);
-        assert!(String::from_utf8_lossy(d.line(2)).contains("Spring  Bright"));
+        assert!(String::from_utf8_lossy(d.line(2)).contains("Spring  Bright   Dimmed"));
+        turn(&mut app, &mut out, 5, 1); // soft notes as bright as loud ones
+        assert_eq!(app.setup_color(Pad { x: 3, y: 7 }), Rgb::SPRING);
+        app.render_display(&mut d);
+        assert!(String::from_utf8_lossy(d.line(2)).contains("Bright   Full"));
 
         // Lower buttons switch the type of empty tracks only.
         button(&mut app, &mut out, Button::Lower(7));
@@ -2043,7 +2056,7 @@ mod tests {
         let mut fresh = Box::new(App::new());
         fresh.load_settings(&mut storage);
         assert_eq!((fresh.control_channel, fresh.seq.quantize), (9, Quantize::Beat));
-        assert_eq!((fresh.note_hue, fresh.grid), (5, Grid::Bright));
+        assert_eq!((fresh.note_hue, fresh.grid, fresh.show_velocity), (5, Grid::Bright, false));
         // Program Change is now obeyed on channel 10 only.
         fresh.on_midi_in(&MidiMessage::ProgramChange { channel: 15, program: 2 }, 0, &mut out).unwrap();
         assert_eq!(fresh.seq.tracks[0].active(), 0);
