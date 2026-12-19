@@ -44,6 +44,8 @@ CV/trigger outputs. No computer, no Ableton Live.
 - `docs/DESIGN.md` — owner's direction, architecture rules, UI concept.
 - `docs/PLAN.md` — roadmap and the hardware verification checklist. Keep it
   current: tick items when the owner confirms them.
+- `docs/testsheet/` — printable sheet (`testsheet.tex` → PDF) of the open
+  hardware checks; keep in step with `docs/PLAN.md`.
 - `docs/push1-protocol.md` — protocol reference with verification status.
 - `docs/push1-workflow.md` — digest of the original Push 1 manual.
 

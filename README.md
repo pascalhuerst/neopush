@@ -23,16 +23,20 @@ few musical parameters, then shaped and stripped back by hand.
   chance.
 - **Melodic tracks** in one global scale and root; change the scale and every
   melody follows.
-- **Melody generator**: eight parameters (steps, pulses, rotate, range,
-  contour, harmony, evolve, chance) produce a repeatable melody. Roll a new
-  one, drop single notes, let it evolve from loop to loop, or freeze it into
-  ordinary notes.
+- **Melody generator**: three pages of parameters produce a repeatable
+  melody. Notes (steps, pulses, rotate, range, contour, harmony, evolve,
+  chance), shape (velocity, accents, note lengths, rests, repeats, ratchets)
+  and motif (a repeating figure with variation and sequence, chords, call
+  and response between two tracks). Roll a new one, drop single notes, let
+  it evolve from loop to loop, or freeze it into ordinary notes.
+- **Undo / redo** of the last pattern edit.
 - **8 patterns per track**, a session view with scenes, changes quantised to
   the bar.
 - **Projects** with save and load, switched on the bar line while playing.
 - **Clock** master or slave (MIDI clock, start/stop, song position).
 - **External control** for live sets: Program Change selects a scene, Bank
-  Select a project, CCs mute tracks. Designed as a companion to the Neuzeit
+  Select a project, CCs mute tracks and set swing, transpose and density.
+  Designed as a companion to the Neuzeit
   Drop.
 
 The controls of every screen are described in [docs/DESIGN.md](docs/DESIGN.md).
@@ -102,9 +106,9 @@ cargo clippy --all-targets
 
 ## Roadmap
 
-- Finish verifying everything on the real controller
-- Richer melody generation: phrasing, motifs, velocity and rhythm shaping
-- More external control, undo
+- Finish verifying everything on the real controller (printable checklist: [docs/testsheet/testsheet.pdf](docs/testsheet/testsheet.pdf))
+- Generator: answers that imitate the call, parameter locks, external control of its parameters
+- Project names and copy, parameter (CC) lanes
 - Standalone hardware: the sequencer runs on the Axoloti Core with projects on its SD card; next are CV/gate outputs
 
 ## Acknowledgements

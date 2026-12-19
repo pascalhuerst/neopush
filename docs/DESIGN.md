@@ -364,12 +364,13 @@ highest degree and are not shown on the grid.
 ### Next (*proposal*, in rough order)
 
 1. Project names and copy.
-2. More external control: CCs for density, swing, transpose.
-3. Richer melody generation (the owner wants to go well beyond the first
-   version): velocity and note length shaping, repeats/ratchets, rests and
-   phrasing, chords, motif repetition and variation, call and response
-   between tracks, per-parameter locks, a second page of parameters.
-4. Ratchets, parameter (CC) lanes. (Undo: done, one level.)
+2. Generator, what is left after the three pages (shape, phrasing, motifs,
+   chords and call and response are done): an answer that imitates the
+   call, phrases counted from the transport so short patterns can answer,
+   per-parameter locks, CCs for its parameters.
+3. Ratchets on hand-made steps, parameter (CC) lanes.
+
+Done from this list: density / swing / transpose CCs, undo (one level).
 
 ## Companion to the Neuzeit Drop (*proposal*)
 
