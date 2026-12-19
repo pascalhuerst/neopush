@@ -330,7 +330,7 @@ pub(crate) mod tests {
         let mut g = GenPattern::new(30, 0xDEAD_BEEF);
         g.pulses = 7;
         g.evolve = 40;
-        g.set_extra(&[71, 13, 17, 6, 19]);
+        g.set_extra(&[71, 13, 17, 6, 19, 23, 29, 31]);
         g.toggle_mute(63);
         g.mutations[3] = 9;
         seq.tracks[5].patterns[2].data = PatternData::Generative(g);
@@ -374,7 +374,7 @@ pub(crate) mod tests {
         let mut storage = MemStorage::default();
         save(&seq, 1200, 0, &mut storage).unwrap();
         let v3 = storage.slots[&0].clone();
-        let block = [5u8, 71, 13, 17, 6, 19];
+        let block = [8u8, 71, 13, 17, 6, 19, 23, 29, 31];
         let at = v3.windows(block.len()).position(|w| w == block).expect("the block is in the file");
         let mut v2 = b"NPP2".to_vec();
         v2.extend_from_slice(&v3[4..at]);
@@ -387,12 +387,12 @@ pub(crate) mod tests {
         assert_eq!(g.extra(), GenPattern::new(0, 0).extra(), "the later parameters have their defaults");
         // And a reader skips parameters it does not know yet.
         let mut newer = v3[..at].to_vec();
-        newer.extend_from_slice(&[7, 71, 13, 17, 6, 19, 99, 98]);
+        newer.extend_from_slice(&[10, 71, 13, 17, 6, 19, 23, 29, 31, 99, 98]);
         newer.extend_from_slice(&v3[at + block.len()..]);
         storage.slots.insert(2, newer);
         assert_eq!(load(&mut loaded, 2, &mut storage).unwrap(), Some(1200));
         let PatternData::Generative(g) = &loaded.tracks[5].patterns[2].data else { panic!() };
-        assert_eq!(g.extra(), [71, 13, 17, 6, 19]);
+        assert_eq!(g.extra(), [71, 13, 17, 6, 19, 23, 29, 31]);
     }
 
     #[test]

@@ -220,6 +220,9 @@ generated melody can be frozen into notes in place.
 | Encoder 3 Vel Var | Random variation of the velocity from note to note, up to ±40 at 100 % |
 | Encoder 4 Length | Note length in steps (default 1.00) |
 | Encoder 5 Len Var | Share of notes with another length: half of them short (half the length), the others held until the next note |
+| Encoder 6 Rests | Share of notes left out. The holes belong to the melody: the same ones every time round (Chance on page 1 rolls anew each time). The first note always plays |
+| Encoder 7 Repeat | Share of notes that repeat the note before them |
+| Encoder 8 Ratchet | Share of notes played as a burst of two to four quick hits inside their step |
 | New | New seed: another melody with the same settings |
 | Octave / Up / Down | Move the melody's register (and the view with it) |
 | Any pad in a note's column | Drop that note / bring it back (dropped notes show red) |
@@ -228,8 +231,10 @@ generated melody can be frozen into notes in place.
 The result is deterministic: parameters + seed + scale always give the same
 melody, and everything (including what Evolve has changed so far) is saved
 with the project. Generated notes are magenta on the grid; generative
-patterns are magenta in the session view. Shape parameters never change
-which notes are played, only how. The MIDI channel of the
+patterns are magenta in the session view. Each parameter of page 2 has its
+own random numbers: turning one never changes the other notes of the melody.
+Ratchets are not shown on the pads, and freezing a melody into notes turns
+a burst into a single note (hand-made steps cannot ratchet yet). The MIDI channel of the
 track cannot be changed while the generator screen is shown (all eight
 encoders are taken); set it before, or freeze first.
 

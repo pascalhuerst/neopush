@@ -716,7 +716,9 @@ impl App {
                 2 => g.vel_var = percent(g.vel_var),
                 3 => g.length = adjust(fine, g.length as i32, delta, COARSE_GEN_LENGTH).clamp(1, 64) as u8,
                 4 => g.len_var = percent(g.len_var),
-                _ => {}
+                5 => g.rests = percent(g.rests),
+                6 => g.repeat = percent(g.repeat),
+                _ => g.ratchet = percent(g.ratchet),
             }
             return;
         }
@@ -1521,8 +1523,11 @@ impl App {
                         ("Vel Var", fmt_buf!(8, "{}%", g.vel_var)),
                         ("Length", fmt_buf!(8, "{}.{:02} st", g.length / 4, (g.length % 4) * 25)),
                         ("Len Var", fmt_buf!(8, "{}%", g.len_var)),
+                        ("Rests", fmt_buf!(8, "{}%", g.rests)),
+                        ("Repeat", fmt_buf!(8, "{}%", g.repeat)),
+                        ("Ratchet", fmt_buf!(8, "{}%", g.ratchet)),
                     ]);
-                    d.set_line(3, if message.is_empty() { "In = notes page   Len Var: some notes short, some held to the next" } else { message });
+                    d.set_line(3, if message.is_empty() { "In = notes page.  Each value: the share of notes it applies to" } else { message });
                     return;
                 }
                 cells(d, 1, &[

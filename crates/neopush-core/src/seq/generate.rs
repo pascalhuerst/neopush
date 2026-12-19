@@ -35,6 +35,14 @@ pub struct GenPattern {
     /// Shape, `0..=100`: share of notes whose length differs: half of them
     /// short (staccato), the others held until the next note (legato).
     pub len_var: u8,
+    /// Phrase, `0..=100`: share of notes left out. Unlike `chance` the
+    /// holes are part of the melody: the same ones every time round.
+    pub rests: u8,
+    /// Phrase, `0..=100`: share of notes that repeat the note before.
+    pub repeat: u8,
+    /// Phrase, `0..=100`: share of notes played as a quick burst of two to
+    /// four hits inside their step.
+    pub ratchet: u8,
     /// Scale position of the lowest possible note.
     pub base: u8,
     pub seed: u32,
@@ -44,6 +52,8 @@ pub struct GenPattern {
     pub(super) mutations: [u8; MAX_STEPS],
     /// The generated result.
     steps: [MelodicStep; MAX_STEPS],
+    /// Hits per step of the generated result (0 and 1 both mean one).
+    ratchets: [u8; MAX_STEPS],
 }
 
 pub const MAX_RANGE: u8 = 24;
@@ -51,7 +61,9 @@ pub const MAX_RANGE: u8 = 24;
 const MAX_ACCENT: i32 = 40;
 const MAX_VEL_VAR: i32 = 40;
 /// Number of shape parameters in [`GenPattern::extra`].
-pub const EXTRA: usize = 5;
+pub const EXTRA: usize = 8;
+/// Most hits a ratcheted step has.
+pub const MAX_RATCHET: u8 = 4;
 
 fn hash(seed: u32, index: u32, mutation: u32) -> u32 {
     let mut x = seed ^ index.wrapping_mul(0x9E37_79B1) ^ mutation.wrapping_mul(0x85EB_CA6B);
@@ -83,18 +95,22 @@ impl GenPattern {
             vel_var: 0,
             length: MelodicPattern::DEFAULT_LENGTH,
             len_var: 0,
+            rests: 0,
+            repeat: 0,
+            ratchet: 0,
             base,
             seed,
             muted: 0,
             mutations: [0; MAX_STEPS],
             steps: [MelodicStep::EMPTY; MAX_STEPS],
+            ratchets: [1; MAX_STEPS],
         }
     }
 
     /// The parameters added after the first file format, in file order.
     /// New ones are appended; old files simply have fewer.
     pub fn extra(&self) -> [u8; EXTRA] {
-        [self.velocity, self.accent, self.vel_var, self.length, self.len_var]
+        [self.velocity, self.accent, self.vel_var, self.length, self.len_var, self.rests, self.repeat, self.ratchet]
     }
 
     /// Takes over as many of [`GenPattern::extra`] as `values` has.
@@ -105,11 +121,18 @@ impl GenPattern {
         self.vel_var = get(2, self.vel_var).min(100);
         self.length = get(3, self.length).max(1);
         self.len_var = get(4, self.len_var).min(100);
+        self.rests = get(5, self.rests).min(100);
+        self.repeat = get(6, self.repeat).min(100);
+        self.ratchet = get(7, self.ratchet).min(100);
     }
 
     /// The generated note of a step (also present when the step is muted).
     pub fn step(&self, step: usize) -> &MelodicStep {
         &self.steps[step]
+    }
+    /// How many hits the step is played with, `1..=MAX_RATCHET`.
+    pub fn ratchet_at(&self, step: usize) -> u8 {
+        self.ratchets[step].clamp(1, MAX_RATCHET)
     }
     pub fn is_muted(&self, step: usize) -> bool {
         self.muted & (1 << step) != 0
@@ -137,6 +160,8 @@ impl GenPattern {
     /// Computes the melody for a pattern of `length` steps in `scale`.
     pub fn generate(&mut self, length: usize, scale: &Scale) {
         self.steps = [MelodicStep::EMPTY; MAX_STEPS];
+        self.ratchets = [1; MAX_STEPS];
+        let mut previous: Option<Pitch> = None;
         let length = length.clamp(1, MAX_STEPS);
         let pulses = (self.pulses as usize).min(length);
         let range = self.range.clamp(1, MAX_RANGE) as i32;
@@ -166,7 +191,22 @@ impl GenPattern {
                     .find(|&p| (0..range).contains(&p) && is_chord_tone(scale, base + p))
                     .unwrap_or(position);
             }
-            let Some(pitch) = scale.pitch_at(self.base as i32 + note) else { continue };
+            let Some(mut pitch) = scale.pitch_at(self.base as i32 + note) else { continue };
+            // Phrase. Again with random numbers of its own: a rest or a
+            // repeat replaces one note and leaves all the others as they are.
+            let phrase = hash(self.seed ^ 0xF4A5_E000, pulse - 1, self.mutations[pulse as usize - 1] as u32);
+            let walked = pitch;
+            if (phrase >> 8) % 100 < self.repeat as u32 {
+                pitch = previous.unwrap_or(pitch);
+            }
+            previous = Some(walked);
+            // The first note always plays, so a phrase has a beginning.
+            if pulse > 1 && phrase % 100 < self.rests as u32 {
+                continue;
+            }
+            if (phrase >> 16) % 100 < self.ratchet as u32 {
+                self.ratchets[step] = 2 + ((phrase >> 24) % (MAX_RATCHET as u32 - 1)) as u8;
+            }
             // Shape. Its random numbers are independent of the pitch's, so
             // turning a shape parameter never changes the notes.
             let shape = hash(self.seed ^ 0x5A17_E000, pulse - 1, self.mutations[pulse as usize - 1] as u32);
@@ -324,6 +364,55 @@ mod tests {
         assert_eq!(other.extra(), g.extra());
         other.set_extra(&[33]);
         assert_eq!((other.velocity, other.vel_var), (33, 50));
+        assert_eq!(GenPattern::new(0, 0).extra().len(), EXTRA);
+    }
+
+    #[test]
+    fn phrase_adds_rests_repeats_and_ratchets() {
+        let mut g = GenPattern::new(28, 9);
+        g.pulses = 16;
+        g.range = 12;
+        g.contour = 100;
+        g.harmony = 0;
+        g.generate(16, &C_MINOR);
+        let plain = notes(&g, 16, &C_MINOR);
+        assert!((0..16).all(|s| g.ratchet_at(s) == 1));
+
+        // Rests take notes out; the ones that stay are the same as before.
+        g.rests = 50;
+        g.generate(16, &C_MINOR);
+        let rested = notes(&g, 16, &C_MINOR);
+        let holes = rested.iter().filter(|n| n.is_none()).count();
+        assert!((3..13).contains(&holes), "about half, got {holes}");
+        assert!(rested[0].is_some(), "the first note always plays");
+        assert!(rested.iter().zip(&plain).all(|(r, p)| r.is_none() || r == p));
+        let again = {
+            g.generate(16, &C_MINOR);
+            notes(&g, 16, &C_MINOR)
+        };
+        assert_eq!(again, rested, "the holes are fixed, not rolled each time");
+        g.rests = 0;
+
+        // Repeats copy the note before; all other notes stay.
+        g.repeat = 50;
+        g.generate(16, &C_MINOR);
+        let repeated = notes(&g, 16, &C_MINOR);
+        let changed: Vec<usize> = (0..16).filter(|&s| repeated[s] != plain[s]).collect();
+        assert!(!changed.is_empty());
+        assert!(changed.iter().all(|&s| repeated[s] == plain[s - 1]), "a changed note is the one before it");
+        g.repeat = 100;
+        g.generate(16, &C_MINOR);
+        assert_eq!(notes(&g, 16, &C_MINOR)[1..], plain[..15]);
+        g.repeat = 0;
+
+        // Ratchets: some steps get two to four hits, the notes stay.
+        g.ratchet = 50;
+        g.generate(16, &C_MINOR);
+        assert_eq!(notes(&g, 16, &C_MINOR), plain);
+        let bursts: Vec<u8> = (0..16).map(|s| g.ratchet_at(s)).collect();
+        assert!(bursts.iter().all(|b| (1..=MAX_RATCHET).contains(b)));
+        let n = bursts.iter().filter(|&&b| b > 1).count();
+        assert!((3..13).contains(&n), "about half, got {bursts:?}");
     }
 
     #[test]
